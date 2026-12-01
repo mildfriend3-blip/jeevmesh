@@ -1,5 +1,6 @@
 import {
   INDIA_STATES_AND_UTS,
+  calculateArrivalEstimate,
   canAccessRecordJurisdiction,
   canTransitionLifecycleState,
   getAllDistrictEntries,
@@ -549,7 +550,21 @@ export default {
       if (path === '/api/v1/citizen/incidents' && req.method === 'GET') {
         const u = await requireCap('citizen:sos:create');
         if (u instanceof Response) return u;
-        const rows = await env.DB.prepare('SELECT * FROM incidents WHERE tenant_id = ? AND citizen_id = ? ORDER BY created_at DESC LIMIT 100').bind(u.tenantId, u.sub).all();
+        const rows = await env.DB.prepare(
+          `SELECT i.*, r.full_name AS responder_name,
+                  rs.unit_code AS responder_unit_code,
+                  rs.last_lat AS responder_lat,
+                  rs.last_lon AS responder_lon,
+                  rs.updated_at AS responder_gps_updated_at
+           FROM incidents i
+           LEFT JOIN users r ON r.id = i.assigned_responder_id
+           LEFT JOIN responder_status rs ON rs.user_id = i.assigned_responder_id
+           WHERE i.tenant_id = ? AND i.citizen_id = ?
+           ORDER BY i.created_at DESC
+           LIMIT 100`
+        )
+          .bind(u.tenantId, u.sub)
+          .all();
         return json(req, env, { incidents: rows.results });
       }
 
@@ -574,7 +589,8 @@ export default {
         const g = geoClause(u, 'i');
         const rows = await env.DB.prepare(
           `SELECT i.*, u.full_name AS citizen_name, r.full_name AS responder_name,
-                  rs.unit_code AS responder_unit_code, rs.last_lat AS responder_lat, rs.last_lon AS responder_lon
+                  rs.unit_code AS responder_unit_code, rs.last_lat AS responder_lat, rs.last_lon AS responder_lon,
+                  rs.updated_at AS responder_gps_updated_at
            FROM incidents i
            JOIN users u ON u.id = i.citizen_id
            LEFT JOIN users r ON r.id = i.assigned_responder_id
@@ -812,7 +828,14 @@ export default {
           .bind(u.sub, chosenId, originLat, originLon, tLat, tLon, incidentId)
           .run();
 
-        await audit(u.tenantId, u.sub, u.role, 'SUPPORT_DISPATCHED', 'incident', incidentId, { chosenId, chosenUnit, distanceKm });
+        const eta = calculateArrivalEstimate({
+          teamLat: originLat,
+          teamLon: originLon,
+          alertLat: tLat,
+          alertLon: tLon,
+        });
+
+        await audit(u.tenantId, u.sub, u.role, 'SUPPORT_DISPATCHED', 'incident', incidentId, { chosenId, chosenUnit, distanceKm, etaMinutes: eta?.estimatedTotalMinutes ?? null });
         return json(req, env, {
           ok: true,
           lifecycleState: 'DISPATCHED',
@@ -823,6 +846,8 @@ export default {
           dispatchOrigin: originLat !== null && originLon !== null ? { lat: originLat, lon: originLon } : null,
           dispatchTarget: tLat !== null && tLon !== null ? { lat: tLat, lon: tLon } : null,
           distanceKm,
+          roadDistanceKm: eta?.roadKm ?? null,
+          etaMinutes: eta?.estimatedTotalMinutes ?? null,
         });
       }
 

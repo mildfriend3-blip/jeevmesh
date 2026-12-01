@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Compass, MapPin, Navigation, Radio, RefreshCw } from 'lucide-react';
 import {
+  calculateArrivalEstimate,
   getAllDistrictEntries,
   type AlarmVerificationState,
   type DataProvenance,
@@ -17,6 +18,7 @@ import {
   SeverityBadge,
 } from '@/components/Badges';
 import { IncidentTriageControls } from '@/components/IncidentTriageControls';
+import { LiveDispatchTracker } from '@/components/LiveDispatchTracker';
 import {
   InteractiveEmergencyMap,
   type MapMarkerItem,
@@ -40,6 +42,7 @@ interface ApiIncidentRow {
   responder_unit_code?: string | null;
   responder_lat?: number | null;
   responder_lon?: number | null;
+  responder_gps_updated_at?: string | null;
   location_lat: number | null;
   location_lon: number | null;
   location_consent: boolean | number;
@@ -47,6 +50,7 @@ interface ApiIncidentRow {
   dispatch_origin_lon?: number | null;
   dispatch_target_lat?: number | null;
   dispatch_target_lon?: number | null;
+  dispatched_at?: string | null;
   created_at: string;
 }
 
@@ -115,7 +119,10 @@ export default function ResponderPortalPage() {
 
   useEffect(() => {
     void loadIncidents();
-  }, [loadIncidents]);
+    if (!token || isEffectivelyOffline) return;
+    const id = setInterval(() => void loadIncidents(), 10_000);
+    return () => clearInterval(id);
+  }, [isEffectivelyOffline, loadIncidents, token]);
 
   async function recordMyLiveGps() {
     if (!token) return;
@@ -202,16 +209,23 @@ export default function ResponderPortalPage() {
                 : 'INCIDENT_NORMAL',
         });
       }
-      const oLat = inc.dispatch_origin_lat ?? inc.responder_lat ?? null;
-      const oLon = inc.dispatch_origin_lon ?? inc.responder_lon ?? null;
+      const oLat = inc.responder_lat ?? inc.dispatch_origin_lat ?? null;
+      const oLon = inc.responder_lon ?? inc.dispatch_origin_lon ?? null;
       const tLat = inc.dispatch_target_lat ?? inc.location_lat ?? null;
       const tLon = inc.dispatch_target_lon ?? inc.location_lon ?? null;
       if (inc.lifecycle_state === 'DISPATCHED' && oLat !== null && oLon !== null && tLat !== null && tLon !== null) {
+        const eta = calculateArrivalEstimate({
+          teamLat: oLat,
+          teamLon: oLon,
+          alertLat: tLat,
+          alertLon: tLon,
+          dispatchedAt: inc.dispatched_at,
+        });
         routes.push({
           id: `route-${inc.id}`,
           from: [oLat, oLon],
           to: [tLat, tLon],
-          label: `${inc.responder_unit_code ?? 'Support'} -> ${inc.title}`,
+          label: `${inc.responder_unit_code ?? 'Support'} -> ${inc.title}${eta ? ` (${eta.roadKm} km · ~${eta.remainingMinutes} min)` : ''}`,
           color: '#ef4444',
         });
       }
@@ -358,6 +372,18 @@ export default function ResponderPortalPage() {
                         <LifecycleBadge state={inc.lifecycle_state} />
                       </div>
                     </div>
+
+                    <LiveDispatchTracker
+                      lifecycleState={inc.lifecycle_state}
+                      responderName={inc.responder_name}
+                      responderUnitCode={inc.responder_unit_code}
+                      teamLat={inc.responder_lat ?? inc.dispatch_origin_lat}
+                      teamLon={inc.responder_lon ?? inc.dispatch_origin_lon}
+                      teamGpsUpdatedAt={inc.responder_gps_updated_at}
+                      alertLat={inc.location_lat}
+                      alertLon={inc.location_lon}
+                      dispatchedAt={inc.dispatched_at}
+                    />
 
                     <IncidentTriageControls
                       incident={inc}

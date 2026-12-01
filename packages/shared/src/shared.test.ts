@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   INDIA_STATES_AND_UTS,
   assertDeliveryTransition,
+  calculateArrivalEstimate,
   canAccessRecordJurisdiction,
   canTransitionDeliveryState,
   getAllDistrictEntries,
@@ -97,5 +98,21 @@ describe('@jeevmesh/shared state machine & RBAC', () => {
       assert.equal(hasCapability(opRole, 'responder:availability:update'), true);
       assert.equal(hasCapability(opRole, 'command:incidents:allocate'), true);
     }
+  });
+
+  it('calculates realistic team arrival ETA in minutes from live GPS and refuses missing coords', () => {
+    assert.equal(
+      calculateArrivalEstimate({ teamLat: null, teamLon: 73.85, alertLat: 18.52, alertLon: 73.85 }),
+      null
+    );
+    const est = calculateArrivalEstimate({
+      teamLat: 18.5284,
+      teamLon: 73.8478,
+      alertLat: 18.5204,
+      alertLon: 73.8567,
+    });
+    assert.ok(est);
+    assert.ok(est.estimatedTotalMinutes >= 2, `Expected >= 2 min, got ${est.estimatedTotalMinutes}`);
+    assert.ok(est.roadKm > 0);
   });
 });

@@ -20,6 +20,7 @@ import {
 import {
   INDIA_STATES_AND_UTS,
   getAllDistrictEntries,
+  type IncidentLifecycleState,
   type IncidentSeverity,
   type OfflineEmergencyProfile,
   type PermissionType,
@@ -38,10 +39,29 @@ import {
   ProvenanceBadge,
   SeverityBadge,
 } from '@/components/Badges';
+import { LiveDispatchTracker } from '@/components/LiveDispatchTracker';
 import {
   InteractiveEmergencyMap,
   type MapMarkerItem,
+  type MapRouteItem,
 } from '@/components/InteractiveEmergencyMap';
+
+interface ServerCitizenIncident {
+  id: string;
+  client_event_id: string;
+  title: string;
+  lifecycle_state: IncidentLifecycleState;
+  responder_name?: string | null;
+  responder_unit_code?: string | null;
+  responder_lat?: number | null;
+  responder_lon?: number | null;
+  responder_gps_updated_at?: string | null;
+  location_lat?: number | null;
+  location_lon?: number | null;
+  dispatch_origin_lat?: number | null;
+  dispatch_origin_lon?: number | null;
+  dispatched_at?: string | null;
+}
 
 interface ContactRow {
   id: string;
@@ -132,6 +152,7 @@ export default function CitizenPortalPage() {
   });
 
   const [contacts, setContacts] = useState<ContactRow[]>([]);
+  const [serverIncidents, setServerIncidents] = useState<ServerCitizenIncident[]>([]);
   const [newContact, setNewContact] = useState({ name: '', relationship: '', phone: '', priority: 1 });
   const [permissions, setPermissions] = useState<Record<string, boolean>>({
     LOCATION: true,
@@ -444,20 +465,26 @@ export default function CitizenPortalPage() {
     if (cachedProfile) setProfile(cachedProfile);
     if (!token || isEffectivelyOffline) return;
     try {
-      const data = await apiRequest<{
-        profile: {
-          display_name: string;
-          blood_group?: string;
-          allergies?: string;
-          medications?: string;
-          medical_notes?: string;
-          emergency_instructions?: string;
-          share_medical_on_sos: boolean;
-          updated_at: string;
-        } | null;
-        contacts: ContactRow[];
-        permissions: Array<{ permission: string; granted: boolean }>;
-      }>('/api/v1/citizen/profile', { token, simulateOffline });
+      const [data, incRes] = await Promise.all([
+        apiRequest<{
+          profile: {
+            display_name: string;
+            blood_group?: string;
+            allergies?: string;
+            medications?: string;
+            medical_notes?: string;
+            emergency_instructions?: string;
+            share_medical_on_sos: boolean;
+            updated_at: string;
+          } | null;
+          contacts: ContactRow[];
+          permissions: Array<{ permission: string; granted: boolean }>;
+        }>('/api/v1/citizen/profile', { token, simulateOffline }),
+        apiRequest<{ incidents: ServerCitizenIncident[] }>('/api/v1/citizen/incidents', {
+          token,
+          simulateOffline,
+        }),
+      ]);
 
       if (data.profile) {
         const mapped: OfflineEmergencyProfile = {
@@ -475,6 +502,7 @@ export default function CitizenPortalPage() {
         await saveLocalProfile(mapped);
       }
       setContacts(data.contacts);
+      setServerIncidents(incRes.incidents);
     } catch {
       // Offline fallback uses encrypted local profile
     }
@@ -482,10 +510,28 @@ export default function CitizenPortalPage() {
 
   useEffect(() => {
     void loadServerData();
-  }, [loadServerData]);
+    if (!token || isEffectivelyOffline) return;
+    const id = setInterval(() => void loadServerData(), 10_000);
+    return () => clearInterval(id);
+  }, [isEffectivelyOffline, loadServerData, localIncidents.length, token]);
 
-  const mapMarkers: MapMarkerItem[] = useMemo(() => {
+  const activeSupportIncident = useMemo(
+    () =>
+      serverIncidents.find(
+        (i) => i.lifecycle_state === 'DISPATCHED' || i.lifecycle_state === 'ON_SCENE'
+      ) ?? null,
+    [serverIncidents]
+  );
+
+  const serverByClientId = useMemo(() => {
+    const m = new Map<string, ServerCitizenIncident>();
+    for (const i of serverIncidents) m.set(i.client_event_id, i);
+    return m;
+  }, [serverIncidents]);
+
+  const { mapMarkers, mapRoutes } = useMemo(() => {
     const list: MapMarkerItem[] = [];
+    const routes: MapRouteItem[] = [];
     if (gpsFix) {
       list.push({
         id: 'citizen-gps',
@@ -506,8 +552,32 @@ export default function CitizenPortalPage() {
         kind: 'RESPONDER',
       });
     }
-    return list;
-  }, [gpsFix, nearestUnits]);
+    if (activeSupportIncident) {
+      const tLat = activeSupportIncident.responder_lat ?? activeSupportIncident.dispatch_origin_lat;
+      const tLon = activeSupportIncident.responder_lon ?? activeSupportIncident.dispatch_origin_lon;
+      const aLat = activeSupportIncident.location_lat ?? gpsFix?.lat;
+      const aLon = activeSupportIncident.location_lon ?? gpsFix?.lon;
+      if (tLat !== null && tLat !== undefined && tLon !== null && tLon !== undefined) {
+        list.push({
+          id: `assigned-${activeSupportIncident.id}`,
+          lat: tLat,
+          lon: tLon,
+          label: `Assigned Team: ${activeSupportIncident.responder_unit_code ?? activeSupportIncident.responder_name ?? 'Support'}`,
+          kind: 'RESPONDER',
+        });
+        if (aLat !== null && aLat !== undefined && aLon !== null && aLon !== undefined) {
+          routes.push({
+            id: `cit-route-${activeSupportIncident.id}`,
+            from: [tLat, tLon],
+            to: [aLat, aLon],
+            label: `${activeSupportIncident.responder_unit_code ?? 'Support Team'} -> Your Location`,
+            color: '#ef4444',
+          });
+        }
+      }
+    }
+    return { mapMarkers: list, mapRoutes: routes };
+  }, [activeSupportIncident, gpsFix, nearestUnits]);
 
   async function handleSaveProfile(e: React.FormEvent) {
     e.preventDefault();
@@ -671,6 +741,25 @@ export default function CitizenPortalPage() {
       {(statusMessage || lastSyncError) && (
         <div className="rounded-xl border border-jm-brand/40 bg-jm-brand/10 px-4 py-3 text-xs font-medium">
           {statusMessage ?? lastSyncError}
+        </div>
+      )}
+
+      {activeSupportIncident && (
+        <div className="space-y-2 rounded-2xl border border-jm-brand/40 bg-jm-surface p-4">
+          <div className="text-xs font-bold text-jm-brand">
+            Live Approaching Assistance · {activeSupportIncident.title}
+          </div>
+          <LiveDispatchTracker
+            lifecycleState={activeSupportIncident.lifecycle_state}
+            responderName={activeSupportIncident.responder_name}
+            responderUnitCode={activeSupportIncident.responder_unit_code}
+            teamLat={activeSupportIncident.responder_lat ?? activeSupportIncident.dispatch_origin_lat}
+            teamLon={activeSupportIncident.responder_lon ?? activeSupportIncident.dispatch_origin_lon}
+            teamGpsUpdatedAt={activeSupportIncident.responder_gps_updated_at}
+            alertLat={activeSupportIncident.location_lat ?? gpsFix?.lat}
+            alertLon={activeSupportIncident.location_lon ?? gpsFix?.lon}
+            dispatchedAt={activeSupportIncident.dispatched_at}
+          />
         </div>
       )}
 
@@ -896,7 +985,7 @@ export default function CitizenPortalPage() {
               : 'Capture GPS to locate nearest ambulance'}
           </span>
         </div>
-        <InteractiveEmergencyMap markers={mapMarkers} heightClass="h-64" />
+        <InteractiveEmergencyMap markers={mapMarkers} routes={mapRoutes} heightClass="h-64" />
       </section>
 
       {/* Local Event History & Truthful Delivery States */}
@@ -924,31 +1013,49 @@ export default function CitizenPortalPage() {
           </div>
         ) : (
           <div className="space-y-2.5">
-            {localIncidents.map((inc) => (
-              <div
-                key={inc.clientEventId}
-                className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-jm-border bg-jm-elevated p-3.5"
-              >
-                <div className="space-y-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <SeverityBadge severity={inc.severity} />
-                    <span className="text-sm font-bold">{inc.title}</span>
-                    <ProvenanceBadge provenance={inc.provenance} />
+            {localIncidents.map((inc) => {
+              const liveServer = serverByClientId.get(inc.clientEventId);
+              return (
+                <div
+                  key={inc.clientEventId}
+                  className="space-y-2 rounded-xl border border-jm-border bg-jm-elevated p-3.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <SeverityBadge severity={inc.severity} />
+                        <span className="text-sm font-bold">{inc.title}</span>
+                        <ProvenanceBadge provenance={inc.provenance} />
+                      </div>
+                      <div className="text-xs text-jm-muted">{inc.summary}</div>
+                      <div className="font-mono text-[11px] text-jm-muted">
+                        Event: {inc.clientEventId} · {inc.districtCode ?? 'LOCAL'} · Created:{' '}
+                        {new Date(inc.createdAt).toLocaleString()}
+                        {inc.deliveryReceipt ? ` · ACK: ${inc.deliveryReceipt.ackId}` : ''}
+                        {inc.erss112ReferenceId ? ` · 112 Ref: ${inc.erss112ReferenceId}` : ''}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <LifecycleBadge state={liveServer?.lifecycle_state ?? inc.lifecycleState} />
+                      <DeliveryStateBadge state={inc.deliveryState} />
+                    </div>
                   </div>
-                  <div className="text-xs text-jm-muted">{inc.summary}</div>
-                  <div className="font-mono text-[11px] text-jm-muted">
-                    Event: {inc.clientEventId} · {inc.districtCode ?? 'LOCAL'} · Created:{' '}
-                    {new Date(inc.createdAt).toLocaleString()}
-                    {inc.deliveryReceipt ? ` · ACK: ${inc.deliveryReceipt.ackId}` : ''}
-                    {inc.erss112ReferenceId ? ` · 112 Ref: ${inc.erss112ReferenceId}` : ''}
-                  </div>
+                  {liveServer && (liveServer.responder_name || liveServer.responder_unit_code) && (
+                    <LiveDispatchTracker
+                      lifecycleState={liveServer.lifecycle_state}
+                      responderName={liveServer.responder_name}
+                      responderUnitCode={liveServer.responder_unit_code}
+                      teamLat={liveServer.responder_lat ?? liveServer.dispatch_origin_lat}
+                      teamLon={liveServer.responder_lon ?? liveServer.dispatch_origin_lon}
+                      teamGpsUpdatedAt={liveServer.responder_gps_updated_at}
+                      alertLat={liveServer.location_lat ?? inc.location?.latitude}
+                      alertLon={liveServer.location_lon ?? inc.location?.longitude}
+                      dispatchedAt={liveServer.dispatched_at}
+                    />
+                  )}
                 </div>
-                <div className="flex items-center gap-2">
-                  <LifecycleBadge state={inc.lifecycleState} />
-                  <DeliveryStateBadge state={inc.deliveryState} />
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </section>

@@ -6,6 +6,7 @@ import {
   INDIA_STATES_AND_UTS,
   aadhaarOtpRequestSchema,
   aadhaarOtpVerifySchema,
+  calculateArrivalEstimate,
   canAccessRecordJurisdiction,
   canTransitionLifecycleState,
   createIncidentSchema,
@@ -980,7 +981,17 @@ export async function buildApp(deps: AppDependencies): Promise<FastifyInstance> 
     async (req) => {
       const u = req.authUser!;
       const res = await deps.db.query(
-        'SELECT * FROM incidents WHERE tenant_id = $1 AND citizen_id = $2 ORDER BY created_at DESC LIMIT 100',
+        `SELECT i.*, r.full_name AS responder_name,
+                rs.unit_code AS responder_unit_code,
+                rs.last_lat AS responder_lat,
+                rs.last_lon AS responder_lon,
+                rs.updated_at AS responder_gps_updated_at
+         FROM incidents i
+         LEFT JOIN users r ON r.id = i.assigned_responder_id
+         LEFT JOIN responder_status rs ON rs.user_id = i.assigned_responder_id
+         WHERE i.tenant_id = $1 AND i.citizen_id = $2
+         ORDER BY i.created_at DESC
+         LIMIT 100`,
         [u.tenantId, u.sub]
       );
       return { incidents: res.rows };
@@ -1033,7 +1044,8 @@ export async function buildApp(deps: AppDependencies): Promise<FastifyInstance> 
       const geo = buildGeoSqlFilter(u, 'i', 2);
       const res = await deps.db.query(
         `SELECT i.*, u.full_name AS citizen_name, r.full_name AS responder_name,
-                rs.unit_code AS responder_unit_code, rs.last_lat AS responder_lat, rs.last_lon AS responder_lon
+                rs.unit_code AS responder_unit_code, rs.last_lat AS responder_lat, rs.last_lon AS responder_lon,
+                rs.updated_at AS responder_gps_updated_at
          FROM incidents i
          JOIN users u ON u.id = i.citizen_id
          LEFT JOIN users r ON r.id = i.assigned_responder_id
@@ -1598,6 +1610,13 @@ export async function buildApp(deps: AppDependencies): Promise<FastifyInstance> 
         req.ip
       );
 
+      const eta = calculateArrivalEstimate({
+        teamLat: originLat,
+        teamLon: originLon,
+        alertLat: current.location_lat,
+        alertLon: current.location_lon,
+      });
+
       return {
         ok: true,
         lifecycleState: 'DISPATCHED',
@@ -1611,6 +1630,8 @@ export async function buildApp(deps: AppDependencies): Promise<FastifyInstance> 
             ? { lat: current.location_lat, lon: current.location_lon }
             : null,
         distanceKm,
+        roadDistanceKm: eta?.roadKm ?? null,
+        etaMinutes: eta?.estimatedTotalMinutes ?? null,
       };
     }
   );

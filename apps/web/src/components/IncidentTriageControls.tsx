@@ -69,6 +69,9 @@ export function IncidentTriageControls({
         assignedUnitCode: string;
         assignedResponderName: string;
         distanceKm: number | null;
+        roadDistanceKm?: number | null;
+        etaMinutes?: number | null;
+        dispatchOrigin?: { lat: number; lon: number } | null;
         dispatchTarget: { lat: number; lon: number } | null;
       }>(`/api/v1/incidents/${incident.id}/dispatch-support`, {
         method: 'POST',
@@ -81,12 +84,18 @@ export function IncidentTriageControls({
           note: 'Verified and dispatched local support team to alert coordinates',
         },
       });
+      const fromCoords = res.dispatchOrigin
+        ? ` from ${res.dispatchOrigin.lat.toFixed(4)}, ${res.dispatchOrigin.lon.toFixed(4)}`
+        : '';
       const coords = res.dispatchTarget
         ? `${res.dispatchTarget.lat.toFixed(4)}, ${res.dispatchTarget.lon.toFixed(4)}`
         : incident.district_code ?? 'alert location';
-      const dist = res.distanceKm !== null ? ` (${res.distanceKm} km away)` : '';
+      const etaText =
+        res.etaMinutes !== null && res.etaMinutes !== undefined
+          ? ` · ${res.roadDistanceKm ?? res.distanceKm} km · Est. ${res.etaMinutes} min to reach`
+          : '';
       onSuccessNote?.(
-        `Sent ${res.assignedResponderName} (${res.assignedUnitCode}) to ${coords}${dist}.`
+        `Dispatched ${res.assignedResponderName} (${res.assignedUnitCode})${fromCoords} to ${coords}${etaText}.`
       );
       await onUpdated();
     } catch (err) {
@@ -143,9 +152,9 @@ export function IncidentTriageControls({
           type="button"
           disabled={busy || !token}
           onClick={() => void updateLifecycle('ON_SCENE')}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-jm-brand px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-50"
+          className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/15 px-3 py-1.5 text-xs font-semibold text-sky-600 hover:opacity-90 disabled:opacity-50 dark:text-sky-300"
         >
-          <CheckCircle2 className="h-3.5 w-3.5" /> Arrived On-Scene
+          <CheckCircle2 className="h-3.5 w-3.5" /> Confirm Reached Scene
         </button>
       )}
 

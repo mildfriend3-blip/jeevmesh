@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import {
   INDIA_STATES_AND_UTS,
+  calculateArrivalEstimate,
   getAllDistrictEntries,
   type AlarmVerificationState,
   type DataProvenance,
@@ -26,6 +27,7 @@ import {
   SeverityBadge,
 } from '@/components/Badges';
 import { IncidentTriageControls } from '@/components/IncidentTriageControls';
+import { LiveDispatchTracker } from '@/components/LiveDispatchTracker';
 import {
   InteractiveEmergencyMap,
   type MapMarkerItem,
@@ -48,6 +50,7 @@ interface CommandIncident {
   responder_unit_code?: string | null;
   responder_lat?: number | null;
   responder_lon?: number | null;
+  responder_gps_updated_at?: string | null;
   assigned_responder_id: string | null;
   location_lat: number | null;
   location_lon: number | null;
@@ -56,6 +59,7 @@ interface CommandIncident {
   dispatch_origin_lon?: number | null;
   dispatch_target_lat?: number | null;
   dispatch_target_lon?: number | null;
+  dispatched_at?: string | null;
   created_at: string;
 }
 
@@ -181,7 +185,10 @@ export default function CommandPortalPage() {
 
   useEffect(() => {
     void loadCommandView();
-  }, [loadCommandView]);
+    if (!token || isEffectivelyOffline) return;
+    const id = setInterval(() => void loadCommandView(), 10_000);
+    return () => clearInterval(id);
+  }, [isEffectivelyOffline, loadCommandView, token]);
 
   async function recordDeskLiveGps() {
     if (!token) return;
@@ -248,7 +255,14 @@ export default function CommandPortalPage() {
     if (!token || !responderId) return;
     setError(null);
     try {
-      await apiRequest(`/api/v1/incidents/${incident.id}/dispatch-support`, {
+      const res = await apiRequest<{
+        assignedUnitCode: string;
+        assignedResponderName: string;
+        distanceKm: number | null;
+        roadDistanceKm?: number | null;
+        etaMinutes?: number | null;
+        dispatchOrigin?: { lat: number; lon: number } | null;
+      }>(`/api/v1/incidents/${incident.id}/dispatch-support`, {
         method: 'POST',
         token,
         simulateOffline,
@@ -258,7 +272,16 @@ export default function CommandPortalPage() {
           supportOriginLon: supportLocation?.lon,
         },
       });
-      setStatusNote(`Dispatched selected ${incident.district_code ?? ''} support unit.`);
+      const etaText =
+        res.etaMinutes !== null && res.etaMinutes !== undefined
+          ? ` · ${res.roadDistanceKm ?? res.distanceKm} km · Est. ${res.etaMinutes} min to reach`
+          : '';
+      const originText = res.dispatchOrigin
+        ? ` (Live GPS: ${res.dispatchOrigin.lat.toFixed(4)}, ${res.dispatchOrigin.lon.toFixed(4)})`
+        : '';
+      setStatusNote(
+        `Dispatched ${res.assignedResponderName} (${res.assignedUnitCode})${originText}${etaText}.`
+      );
       await loadCommandView();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to assign support team');
@@ -300,16 +323,23 @@ export default function CommandPortalPage() {
                 : 'INCIDENT_NORMAL',
         });
       }
-      const oLat = i.dispatch_origin_lat ?? i.responder_lat ?? null;
-      const oLon = i.dispatch_origin_lon ?? i.responder_lon ?? null;
+      const oLat = i.responder_lat ?? i.dispatch_origin_lat ?? null;
+      const oLon = i.responder_lon ?? i.dispatch_origin_lon ?? null;
       const tLat = i.dispatch_target_lat ?? i.location_lat ?? null;
       const tLon = i.dispatch_target_lon ?? i.location_lon ?? null;
       if (i.lifecycle_state === 'DISPATCHED' && oLat !== null && oLon !== null && tLat !== null && tLon !== null) {
+        const eta = calculateArrivalEstimate({
+          teamLat: oLat,
+          teamLon: oLon,
+          alertLat: tLat,
+          alertLon: tLon,
+          dispatchedAt: i.dispatched_at,
+        });
         routes.push({
           id: `cmd-route-${i.id}`,
           from: [oLat, oLon],
           to: [tLat, tLon],
-          label: `${i.responder_unit_code ?? 'Team'} -> ${i.title}`,
+          label: `${i.responder_unit_code ?? 'Team'} -> ${i.title}${eta ? ` (${eta.roadKm} km · ~${eta.remainingMinutes} min)` : ''}`,
           color: '#ef4444',
         });
       }
@@ -554,6 +584,18 @@ export default function CommandPortalPage() {
                           <LifecycleBadge state={inc.lifecycle_state} />
                         </div>
                       </div>
+
+                      <LiveDispatchTracker
+                        lifecycleState={inc.lifecycle_state}
+                        responderName={inc.responder_name}
+                        responderUnitCode={inc.responder_unit_code}
+                        teamLat={inc.responder_lat ?? inc.dispatch_origin_lat}
+                        teamLon={inc.responder_lon ?? inc.dispatch_origin_lon}
+                        teamGpsUpdatedAt={inc.responder_gps_updated_at}
+                        alertLat={inc.location_lat}
+                        alertLon={inc.location_lon}
+                        dispatchedAt={inc.dispatched_at}
+                      />
 
                       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-jm-border/60 pt-2.5">
                         <div className="flex flex-wrap items-center gap-2">
