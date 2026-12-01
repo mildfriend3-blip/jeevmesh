@@ -1,18 +1,29 @@
 'use client';
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Building2, Compass, PhoneCall, RefreshCw, ShieldCheck, Users, X } from 'lucide-react';
+import { Building2, Compass, Navigation, PhoneCall, RefreshCw, ShieldCheck, Users, X } from 'lucide-react';
 import {
   INDIA_STATES_AND_UTS,
   getAllDistrictEntries,
+  type AlarmVerificationState,
   type DataProvenance,
   type IncidentLifecycleState,
   type IncidentSeverity,
 } from '@jeevmesh/shared';
 import { apiRequest } from '@/lib/api';
 import { useAppContext } from '@/components/ThemeAndSessionContext';
-import { LifecycleBadge, ProvenanceBadge, SeverityBadge } from '@/components/Badges';
-import { InteractiveEmergencyMap, type MapMarkerItem } from '@/components/InteractiveEmergencyMap';
+import {
+  AlarmVerificationBadge,
+  LifecycleBadge,
+  ProvenanceBadge,
+  SeverityBadge,
+} from '@/components/Badges';
+import { IncidentTriageControls } from '@/components/IncidentTriageControls';
+import {
+  InteractiveEmergencyMap,
+  type MapMarkerItem,
+  type MapRouteItem,
+} from '@/components/InteractiveEmergencyMap';
 
 interface CommandIncident {
   id: string;
@@ -20,6 +31,7 @@ interface CommandIncident {
   severity: IncidentSeverity;
   provenance: DataProvenance;
   lifecycle_state: IncidentLifecycleState;
+  alarm_verification?: AlarmVerificationState | null;
   source: string;
   state_code: string | null;
   district_code: string | null;
@@ -27,10 +39,17 @@ interface CommandIncident {
   erss112_reference_id: string | null;
   citizen_name: string;
   responder_name: string | null;
+  responder_unit_code?: string | null;
+  responder_lat?: number | null;
+  responder_lon?: number | null;
   assigned_responder_id: string | null;
   location_lat: number | null;
   location_lon: number | null;
-  location_consent: boolean;
+  location_consent: boolean | number;
+  dispatch_origin_lat?: number | null;
+  dispatch_origin_lon?: number | null;
+  dispatch_target_lat?: number | null;
+  dispatch_target_lon?: number | null;
   created_at: string;
 }
 
@@ -38,15 +57,30 @@ interface ResponderRow {
   user_id: string;
   full_name: string;
   unit_code: string;
-  available: boolean;
+  available: boolean | number;
   last_lat: number | null;
   last_lon: number | null;
+}
+
+interface LiveTrackRow {
+  id: string;
+  full_name: string;
+  user_role: string;
+  track_kind: string;
+  unit_code: string | null;
+  district_code: string | null;
+  latitude: number;
+  longitude: number;
+  captured_at: string;
 }
 
 export default function CommandPortalPage() {
   const { user, token, isEffectivelyOffline, simulateOffline } = useAppContext();
   const [incidents, setIncidents] = useState<CommandIncident[]>([]);
   const [responders, setResponders] = useState<ResponderRow[]>([]);
+  const [liveTracks, setLiveTracks] = useState<LiveTrackRow[]>([]);
+  const [supportLocation, setSupportLocation] = useState<{ lat: number; lon: number } | null>(null);
+  const [statusNote, setStatusNote] = useState<string | null>(null);
   const [gatewayStatus, setGatewayStatus] = useState<{
     gatewayMode: string;
     fhirStandard: string;
@@ -97,12 +131,14 @@ export default function CommandPortalPage() {
     if (!token || isEffectivelyOffline) return;
     setError(null);
     try {
-      const [incRes, respRes] = await Promise.all([
+      const [incRes, respRes, locRes] = await Promise.all([
         apiRequest<{ incidents: CommandIncident[] }>('/api/v1/incidents', { token, simulateOffline }),
         apiRequest<{ responders: ResponderRow[] }>('/api/v1/responders', { token, simulateOffline }),
+        apiRequest<{ locations: LiveTrackRow[] }>('/api/v1/geo/live-locations', { token, simulateOffline }),
       ]);
       setIncidents(incRes.incidents);
       setResponders(respRes.responders);
+      setLiveTracks(locRes.locations);
       try {
         const gw = await apiRequest<{
           gatewayMode: string;
@@ -118,6 +154,47 @@ export default function CommandPortalPage() {
       setError(err instanceof Error ? err.message : 'Unable to load command dashboard');
     }
   }, [isEffectivelyOffline, simulateOffline, token]);
+
+  async function recordDeskLiveGps() {
+    if (!token) return;
+    setError(null);
+    setStatusNote(null);
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      setError('Device browser Geolocation API unavailable.');
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      async (pos) => {
+        const coords = { lat: pos.coords.latitude, lon: pos.coords.longitude };
+        setSupportLocation(coords);
+        try {
+          await apiRequest('/api/v1/geo/live-location', {
+            method: 'POST',
+            token,
+            simulateOffline,
+            body: {
+              latitude: coords.lat,
+              longitude: coords.lon,
+              accuracyMeters: Math.round(pos.coords.accuracy),
+              trackKind: 'SUPPORT_UNIT',
+              unitCode: user?.credentialId ?? user?.role ?? 'COMMAND',
+              capturedAt: new Date().toISOString(),
+            },
+          });
+          setStatusNote(
+            `Recorded live dispatch GPS: ${coords.lat.toFixed(5)}, ${coords.lon.toFixed(5)}`
+          );
+          await loadCommandView();
+        } catch (err) {
+          setError(err instanceof Error ? err.message : 'Failed to record live location');
+        }
+      },
+      (err) => {
+        setError(`GPS permission/signal error: ${err.message}`);
+      },
+      { enableHighAccuracy: true, timeout: 8000, maximumAge: 10000 }
+    );
+  }
 
   useEffect(() => {
     void loadCommandView();
@@ -184,10 +261,11 @@ export default function CommandPortalPage() {
     }
   }
 
-  const mapMarkers: MapMarkerItem[] = useMemo(() => {
+  const { mapMarkers, mapRoutes } = useMemo(() => {
     const activeIncidents = selectedDistrictDetail ? selectedDistrictDetail.incidents : incidents;
     const activeResponders = selectedDistrictDetail ? selectedDistrictDetail.responders : responders;
     const markers: MapMarkerItem[] = [];
+    const routes: MapRouteItem[] = [];
     for (const i of activeIncidents) {
       if (i.location_consent && i.location_lat !== null && i.location_lon !== null) {
         markers.push({
@@ -195,13 +273,26 @@ export default function CommandPortalPage() {
           lat: i.location_lat,
           lon: i.location_lon,
           label: `${i.severity}: ${i.title}`,
-          sublabel: `${i.district_code ?? ''} · ${i.lifecycle_state}`,
+          sublabel: `Origin · ${i.district_code ?? ''} · ${i.lifecycle_state}`,
           kind:
             i.severity === 'CRITICAL'
               ? 'INCIDENT_CRITICAL'
               : i.severity === 'HIGH'
                 ? 'INCIDENT_HIGH'
                 : 'INCIDENT_NORMAL',
+        });
+      }
+      const oLat = i.dispatch_origin_lat ?? i.responder_lat ?? null;
+      const oLon = i.dispatch_origin_lon ?? i.responder_lon ?? null;
+      const tLat = i.dispatch_target_lat ?? i.location_lat ?? null;
+      const tLon = i.dispatch_target_lon ?? i.location_lon ?? null;
+      if (i.lifecycle_state === 'DISPATCHED' && oLat !== null && oLon !== null && tLat !== null && tLon !== null) {
+        routes.push({
+          id: `cmd-route-${i.id}`,
+          from: [oLat, oLon],
+          to: [tLat, tLon],
+          label: `${i.responder_unit_code ?? 'SUPPORT'} -> ${i.title}`,
+          color: '#ef4444',
         });
       }
     }
@@ -212,13 +303,22 @@ export default function CommandPortalPage() {
           lat: r.last_lat,
           lon: r.last_lon,
           label: `${r.unit_code} (${r.available ? 'Available' : 'Busy'})`,
-          sublabel: r.full_name,
+          sublabel: `Support · ${r.full_name}`,
           kind: 'RESPONDER',
         });
       }
     }
-    return markers;
-  }, [incidents, responders, selectedDistrictDetail]);
+    if (supportLocation) {
+      markers.push({
+        id: 'desk-gps',
+        lat: supportLocation.lat,
+        lon: supportLocation.lon,
+        label: `My Command/Support GPS (${user?.credentialId ?? user?.role ?? 'DESK'})`,
+        kind: 'RESPONDER',
+      });
+    }
+    return { mapMarkers: markers, mapRoutes: routes };
+  }, [incidents, responders, selectedDistrictDetail, supportLocation, user?.credentialId, user?.role]);
 
   const openCount = incidents.filter((i) => i.lifecycle_state !== 'RESOLVED' && i.lifecycle_state !== 'CANCELLED').length;
   const criticalCount = incidents.filter((i) => i.severity === 'CRITICAL' && i.lifecycle_state !== 'RESOLVED').length;
@@ -232,13 +332,23 @@ export default function CommandPortalPage() {
             Interactive OpenStreetMap/PostGIS GPS visualization and clickable 791-district command center.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => void loadCommandView()}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-jm-border bg-jm-surface px-3 py-1.5 text-xs font-semibold"
-        >
-          <RefreshCw className="h-3.5 w-3.5" /> Sync View
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={!token}
+            onClick={() => void recordDeskLiveGps()}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-jm-brand/40 bg-jm-brand/15 px-3 py-1.5 text-xs font-semibold text-jm-brand hover:opacity-90 disabled:opacity-50"
+          >
+            <Navigation className="h-3.5 w-3.5" /> Record My Live GPS
+          </button>
+          <button
+            type="button"
+            onClick={() => void loadCommandView()}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-jm-border bg-jm-surface px-3 py-1.5 text-xs font-semibold"
+          >
+            <RefreshCw className="h-3.5 w-3.5" /> Sync View
+          </button>
+        </div>
       </div>
 
       {!token && (
@@ -260,6 +370,12 @@ export default function CommandPortalPage() {
           <span className="font-mono text-[11px] text-jm-muted">
             Showing {incidents.length} authorized record(s)
           </span>
+        </div>
+      )}
+
+      {statusNote && (
+        <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 p-3.5 text-xs font-medium text-emerald-600 dark:text-emerald-300">
+          {statusNote}
         </div>
       )}
 
@@ -332,7 +448,7 @@ export default function CommandPortalPage() {
               </button>
             )}
           </div>
-          <InteractiveEmergencyMap markers={mapMarkers} heightClass="h-72" />
+          <InteractiveEmergencyMap markers={mapMarkers} routes={mapRoutes} heightClass="h-72" />
         </section>
 
         <section className="space-y-3 rounded-2xl border border-jm-border bg-jm-surface p-5 lg:col-span-7">
@@ -345,56 +461,78 @@ export default function CommandPortalPage() {
             {incidents.map((inc) => (
               <div
                 key={inc.id}
-                className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-jm-border bg-jm-elevated p-3"
+                className="flex flex-col gap-3 rounded-xl border border-jm-border bg-jm-elevated p-3"
               >
-                <div className="space-y-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <SeverityBadge severity={inc.severity} />
-                    <span className="text-sm font-bold">{inc.title}</span>
-                    <ProvenanceBadge provenance={inc.provenance} />
-                    <LifecycleBadge state={inc.lifecycle_state} />
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2 text-xs text-jm-muted">
-                    <span>Citizen: {inc.citizen_name}</span>
-                    <span>· {inc.state_code}/{inc.district_code}</span>
-                    <span>· Unit: {inc.responder_name ?? 'Unassigned'}</span>
-                    {inc.erss112_reference_id && (
-                      <span className="rounded bg-red-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-red-500">
-                        {inc.erss112_reference_id}
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <SeverityBadge severity={inc.severity} />
+                      <span className="text-sm font-bold">{inc.title}</span>
+                      <ProvenanceBadge provenance={inc.provenance} />
+                      <AlarmVerificationBadge state={inc.alarm_verification} />
+                      <LifecycleBadge state={inc.lifecycle_state} />
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-jm-muted">
+                      <span>Citizen: {inc.citizen_name}</span>
+                      <span>· {inc.state_code}/{inc.district_code}</span>
+                      <span>
+                        · Origin GPS:{' '}
+                        {inc.location_consent && inc.location_lat !== null && inc.location_lon !== null
+                          ? `${inc.location_lat.toFixed(4)}, ${inc.location_lon.toFixed(4)}`
+                          : 'No consent'}
                       </span>
-                    )}
+                      <span>
+                        · Unit: {inc.responder_unit_code ? `${inc.responder_unit_code} · ` : ''}
+                        {inc.responder_name ?? 'Unassigned'}
+                      </span>
+                      {inc.erss112_reference_id && (
+                        <span className="rounded bg-red-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-red-500">
+                          {inc.erss112_reference_id}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      aria-label="Priority"
+                      value={inc.severity}
+                      onChange={(e) =>
+                        void reprioritize(inc.id, inc.lifecycle_state, e.target.value as IncidentSeverity)
+                      }
+                      className="rounded-lg border border-jm-border bg-jm-surface px-2 py-1 text-xs"
+                    >
+                      <option value="CRITICAL">CRITICAL</option>
+                      <option value="HIGH">HIGH</option>
+                      <option value="MEDIUM">MEDIUM</option>
+                      <option value="LOW">LOW</option>
+                    </select>
+
+                    <select
+                      aria-label="Assign Responder"
+                      value={inc.assigned_responder_id ?? ''}
+                      onChange={(e) => void allocateResponder(inc.id, e.target.value)}
+                      className="rounded-lg border border-jm-border bg-jm-surface px-2 py-1 text-xs"
+                    >
+                      <option value="">Assign unit...</option>
+                      {responders.map((r) => (
+                        <option key={r.user_id} value={r.user_id}>
+                          {r.unit_code} ({r.full_name})
+                        </option>
+                      ))}
+                    </select>
                   </div>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2">
-                  <select
-                    aria-label="Priority"
-                    value={inc.severity}
-                    onChange={(e) =>
-                      void reprioritize(inc.id, inc.lifecycle_state, e.target.value as IncidentSeverity)
-                    }
-                    className="rounded-lg border border-jm-border bg-jm-surface px-2 py-1 text-xs"
-                  >
-                    <option value="CRITICAL">CRITICAL</option>
-                    <option value="HIGH">HIGH</option>
-                    <option value="MEDIUM">MEDIUM</option>
-                    <option value="LOW">LOW</option>
-                  </select>
-
-                  <select
-                    aria-label="Assign Responder"
-                    value={inc.assigned_responder_id ?? ''}
-                    onChange={(e) => void allocateResponder(inc.id, e.target.value)}
-                    className="rounded-lg border border-jm-border bg-jm-surface px-2 py-1 text-xs"
-                  >
-                    <option value="">Assign unit...</option>
-                    {responders.map((r) => (
-                      <option key={r.user_id} value={r.user_id}>
-                        {r.unit_code} ({r.full_name})
-                      </option>
-                    ))}
-                  </select>
-                </div>
+                <IncidentTriageControls
+                  incident={inc}
+                  token={token}
+                  simulateOffline={simulateOffline}
+                  supportLocation={supportLocation}
+                  onUpdated={loadCommandView}
+                  onError={setError}
+                  onSuccessNote={setStatusNote}
+                />
               </div>
             ))}
           </div>
@@ -534,6 +672,35 @@ export default function CommandPortalPage() {
                 </button>
               );
             })}
+          </div>
+        </section>
+      )}
+
+      {user && liveTracks.length > 0 && (
+        <section className="rounded-2xl border border-jm-border bg-jm-surface p-5">
+          <h2 className="mb-3 text-sm font-bold">
+            Live Recorded Locations (Where Alerts Came From &amp; Where Support Responds)
+          </h2>
+          <div className="grid gap-2 md:grid-cols-2 lg:grid-cols-3">
+            {liveTracks.slice(0, 12).map((t) => (
+              <div
+                key={t.id}
+                className="rounded-xl border border-jm-border bg-jm-elevated px-3 py-2 text-xs"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono text-[10px] font-bold text-jm-brand">{t.track_kind}</span>
+                  <span className="font-mono text-[10px] text-jm-muted">
+                    {new Date(t.captured_at).toLocaleTimeString()}
+                  </span>
+                </div>
+                <div className="mt-0.5 font-semibold">
+                  {t.full_name} {t.unit_code ? `(${t.unit_code})` : ''}
+                </div>
+                <div className="font-mono text-[11px] text-jm-muted">
+                  {t.latitude.toFixed(5)}, {t.longitude.toFixed(5)} · {t.district_code ?? t.user_role}
+                </div>
+              </div>
+            ))}
           </div>
         </section>
       )}

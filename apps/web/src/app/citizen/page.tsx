@@ -166,6 +166,20 @@ export default function CitizenPortalPage() {
               source: 'DEVICE_GNSS_GPS',
             };
             setGpsFix(fix);
+            if (token && !isEffectivelyOffline) {
+              void apiRequest('/api/v1/geo/live-location', {
+                method: 'POST',
+                token,
+                simulateOffline,
+                body: {
+                  latitude: fix.lat,
+                  longitude: fix.lon,
+                  accuracyMeters: fix.accuracy,
+                  trackKind: 'CITIZEN_LIVE',
+                  capturedAt: fix.capturedAt,
+                },
+              }).catch(() => {});
+            }
             resolve(fix);
           },
           (err) => {
@@ -176,7 +190,7 @@ export default function CitizenPortalPage() {
         );
       }
     );
-  }, []);
+  }, [isEffectivelyOffline, simulateOffline, token]);
 
   useEffect(() => {
     if (gpsFix && token && !isEffectivelyOffline) {

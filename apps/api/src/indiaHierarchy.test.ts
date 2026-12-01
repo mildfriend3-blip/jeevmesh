@@ -290,4 +290,156 @@ describe('@jeevmesh/api India hierarchy, role-specific logins & ERSS-112', () =>
     assert.ok(nearest.json().nearest.length >= 1);
     assert.equal(typeof nearest.json().nearest[0].distanceKm, 'number');
   });
+
+  it('allows District, State, and Central logins to verify alarms, record live GPS, and dispatch support immediately', async () => {
+    const loginPortal = async (role: string, credentialId: string, password: string) => {
+      const r = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/portal/login',
+        payload: { role, credentialId, password },
+      });
+      assert.equal(r.statusCode, 200);
+      return r.json().accessToken as string;
+    };
+
+    const ranchiHospToken = await loginPortal('DISTRICT_HOSPITAL', 'HOSP-JH-RANCHI', 'India@113');
+    const jhMinistryToken = await loginPortal('STATE_MINISTRY', 'STATE-JH', 'INDIa@114');
+    const centralToken = await loginPortal('CENTRAL_MINISTRY', 'MOHFW-CENTRAL-IN', 'LOkESh@119');
+
+    // Citizen creates SOS with live coordinates in JH-RANCHI
+    const reqOtp = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/citizen/otp/request',
+      payload: {
+        idType: 'AADHAAR',
+        identifier: '512345678901',
+        stateCode: 'JH',
+        districtCode: 'JH-RANCHI',
+        fullName: 'Live Alert Citizen',
+      },
+    });
+    assert.equal(reqOtp.statusCode, 201);
+    const verOtp = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/citizen/otp/verify',
+      payload: { challengeId: reqOtp.json().challengeId, otp: reqOtp.json().sandboxOtpHint },
+    });
+    const citizenToken = verOtp.json().accessToken as string;
+
+    const now = new Date();
+    const createAlert = async (title: string, lat: number, lon: number) => {
+      const r = await app.inject({
+        method: 'POST',
+        url: '/api/v1/incidents/sync',
+        headers: { authorization: `Bearer ${citizenToken}` },
+        payload: {
+          clientEventId: randomUUID(),
+          title,
+          summary: 'Exact GPS SOS trigger',
+          severity: 'CRITICAL',
+          source: 'MANUAL_SOS',
+          provenance: 'LIVE_VERIFIED',
+          stateCode: 'JH',
+          districtCode: 'JH-RANCHI',
+          connect112: true,
+          location: {
+            latitude: lat,
+            longitude: lon,
+            accuracyMeters: 8,
+            capturedAt: now.toISOString(),
+            consentGranted: true,
+          },
+          lamportClock: 1,
+          createdAt: now.toISOString(),
+          expiresAt: new Date(now.getTime() + 3600_000).toISOString(),
+        },
+      });
+      assert.equal(r.statusCode, 201);
+      return r.json().serverIncidentId as string;
+    };
+
+    const trueAlertId = await createAlert('Highway Crash SOS', 23.3569, 85.3245);
+    const falseAlertId = await createAlert('Pocket Trigger Check', 23.3511, 85.3112);
+
+    // 1. District Hospital records its own live location + deploys immediate support to exact alert location
+    const unitPing = await app.inject({
+      method: 'POST',
+      url: '/api/v1/geo/live-location',
+      headers: { authorization: `Bearer ${ranchiHospToken}` },
+      payload: {
+        latitude: 23.3702,
+        longitude: 85.3251,
+        accuracyMeters: 10,
+        trackKind: 'SUPPORT_UNIT',
+        unitCode: 'HOSP-JH-RANCHI',
+      },
+    });
+    assert.equal(unitPing.statusCode, 201);
+
+    const verifyTrue = await app.inject({
+      method: 'PATCH',
+      url: `/api/v1/incidents/${trueAlertId}/verify-alarm`,
+      headers: { authorization: `Bearer ${ranchiHospToken}` },
+      payload: { alarmStatus: 'VERIFIED_TRUE', verificationNote: 'Confirmed genuine highway distress' },
+    });
+    assert.equal(verifyTrue.statusCode, 200);
+    assert.equal(verifyTrue.json().alarmVerification, 'VERIFIED_TRUE');
+
+    const dispatchRes = await app.inject({
+      method: 'POST',
+      url: `/api/v1/incidents/${trueAlertId}/dispatch-support`,
+      headers: { authorization: `Bearer ${ranchiHospToken}` },
+      payload: { supportOriginLat: 23.3702, supportOriginLon: 85.3251, note: 'ALS ambulance dispatched immediately' },
+    });
+    assert.equal(dispatchRes.statusCode, 200);
+    assert.equal(dispatchRes.json().lifecycleState, 'DISPATCHED');
+    assert.equal(dispatchRes.json().dispatchTarget.lat, 23.3569);
+    assert.equal(dispatchRes.json().dispatchTarget.lon, 85.3245);
+
+    // 2. State Ministry can update status (e.g. Mark On-Scene) without capability error
+    const stateOnScene = await app.inject({
+      method: 'PATCH',
+      url: `/api/v1/incidents/${trueAlertId}/status`,
+      headers: { authorization: `Bearer ${jhMinistryToken}` },
+      payload: { lifecycleState: 'ON_SCENE' },
+    });
+    assert.equal(stateOnScene.statusCode, 200);
+
+    // 3. Central Ministry can check alarm as FALSE_ALARM (blocks dispatch) or resolve
+    const centralFalse = await app.inject({
+      method: 'PATCH',
+      url: `/api/v1/incidents/${falseAlertId}/verify-alarm`,
+      headers: { authorization: `Bearer ${centralToken}` },
+      payload: { alarmStatus: 'FALSE_ALARM', verificationNote: 'Citizen confirmed accidental press' },
+    });
+    assert.equal(centralFalse.statusCode, 200);
+    assert.equal(centralFalse.json().lifecycleState, 'CANCELLED');
+
+    const dispatchFalse = await app.inject({
+      method: 'POST',
+      url: `/api/v1/incidents/${falseAlertId}/dispatch-support`,
+      headers: { authorization: `Bearer ${ranchiHospToken}` },
+      payload: {},
+    });
+    assert.equal(dispatchFalse.statusCode, 409);
+
+    const centralResolve = await app.inject({
+      method: 'PATCH',
+      url: `/api/v1/incidents/${trueAlertId}/status`,
+      headers: { authorization: `Bearer ${centralToken}` },
+      payload: { lifecycleState: 'RESOLVED' },
+    });
+    assert.equal(centralResolve.statusCode, 200);
+
+    // 4. Both ALERT_ORIGIN and SUPPORT_UNIT live locations are recorded in live_location_tracks
+    const tracks = await app.inject({
+      method: 'GET',
+      url: '/api/v1/geo/live-locations',
+      headers: { authorization: `Bearer ${ranchiHospToken}` },
+    });
+    assert.equal(tracks.statusCode, 200);
+    const kinds = new Set((tracks.json().locations as Array<{ track_kind: string }>).map((l) => l.track_kind));
+    assert.ok(kinds.has('ALERT_ORIGIN'));
+    assert.ok(kinds.has('SUPPORT_UNIT'));
+  });
 });

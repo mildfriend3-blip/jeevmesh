@@ -22,6 +22,22 @@ export const INCIDENT_LIFECYCLE_STATES = [
 
 export type IncidentLifecycleState = (typeof INCIDENT_LIFECYCLE_STATES)[number];
 
+export const ALARM_VERIFICATION_STATES = [
+  'UNVERIFIED',
+  'VERIFIED_TRUE',
+  'FALSE_ALARM',
+] as const;
+
+export type AlarmVerificationState = (typeof ALARM_VERIFICATION_STATES)[number];
+
+export const LIVE_TRACK_KINDS = [
+  'ALERT_ORIGIN',
+  'SUPPORT_UNIT',
+  'CITIZEN_LIVE',
+] as const;
+
+export type LiveTrackKind = (typeof LIVE_TRACK_KINDS)[number];
+
 export const INCIDENT_SEVERITIES = ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'] as const;
 export type IncidentSeverity = (typeof INCIDENT_SEVERITIES)[number];
 

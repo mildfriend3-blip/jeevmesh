@@ -1,9 +1,11 @@
 import { z } from 'zod';
 import {
+  ALARM_VERIFICATION_STATES,
   DATA_PROVENANCES,
   INCIDENT_LIFECYCLE_STATES,
   INCIDENT_SEVERITIES,
   INCIDENT_SOURCES,
+  LIVE_TRACK_KINDS,
   PERMISSION_TYPES,
   SENSOR_KINDS,
   USER_ROLES,
@@ -72,7 +74,31 @@ export const updateIncidentStatusSchema = z.object({
   lifecycleState: z.enum(INCIDENT_LIFECYCLE_STATES),
   assignedResponderId: z.string().uuid().optional(),
   severity: z.enum(INCIDENT_SEVERITIES).optional(),
+  alarmVerification: z.enum(ALARM_VERIFICATION_STATES).optional(),
+  verificationNote: z.string().trim().max(500).optional(),
   note: z.string().trim().max(500).optional(),
+});
+
+export const verifyAlarmSchema = z.object({
+  alarmStatus: z.enum(['VERIFIED_TRUE', 'FALSE_ALARM']),
+  verificationNote: z.string().trim().max(500).optional(),
+});
+
+export const dispatchSupportSchema = z.object({
+  responderId: z.string().uuid().optional(),
+  supportOriginLat: z.number().min(-90).max(90).optional(),
+  supportOriginLon: z.number().min(-180).max(180).optional(),
+  note: z.string().trim().max(500).optional(),
+});
+
+export const liveLocationSchema = z.object({
+  latitude: z.number().min(-90).max(90),
+  longitude: z.number().min(-180).max(180),
+  accuracyMeters: z.number().min(0).max(50000).default(20),
+  trackKind: z.enum(LIVE_TRACK_KINDS).default('SUPPORT_UNIT'),
+  incidentId: z.string().uuid().optional(),
+  unitCode: z.string().trim().max(40).optional(),
+  capturedAt: z.string().datetime().optional(),
 });
 
 export const emergencyContactSchema = z.object({

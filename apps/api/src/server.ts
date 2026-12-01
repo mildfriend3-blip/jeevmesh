@@ -9,18 +9,21 @@ import {
   canAccessRecordJurisdiction,
   canTransitionLifecycleState,
   createIncidentSchema,
+  dispatchSupportSchema,
   doctorLoginSchema,
   emergencyContactSchema,
   emergencyProfileSchema,
   getAllDistrictEntries,
   getJurisdictionLevel,
   hasCapability,
+  liveLocationSchema,
   loginSchema,
   permissionUpdateSchema,
   registerDeviceSchema,
   registerUserSchema,
   specializedPortalLoginSchema,
   updateIncidentStatusSchema,
+  verifyAlarmSchema,
   type Capability,
   type Erss112Status,
   type UserRole,
@@ -921,6 +924,28 @@ export async function buildApp(deps: AppDependencies): Promise<FastifyInstance> 
         ]
       );
 
+      if (loc) {
+        await deps.db.query(
+          `INSERT INTO live_location_tracks (
+             id, tenant_id, user_id, user_role, incident_id, track_kind,
+             state_code, district_code, latitude, longitude, accuracy_meters, captured_at
+           ) VALUES ($1, $2, $3, $4, $5, 'ALERT_ORIGIN', $6, $7, $8, $9, $10, $11)`,
+          [
+            randomUUID(),
+            u.tenantId,
+            u.sub,
+            u.role,
+            serverIncidentId,
+            stateCode,
+            districtCode,
+            loc.latitude,
+            loc.longitude,
+            loc.accuracyMeters,
+            loc.capturedAt,
+          ]
+        );
+      }
+
       await recordAudit(
         u.tenantId,
         u.sub,
@@ -1007,10 +1032,12 @@ export async function buildApp(deps: AppDependencies): Promise<FastifyInstance> 
       const u = req.authUser!;
       const geo = buildGeoSqlFilter(u, 'i', 2);
       const res = await deps.db.query(
-        `SELECT i.*, u.full_name AS citizen_name, r.full_name AS responder_name
+        `SELECT i.*, u.full_name AS citizen_name, r.full_name AS responder_name,
+                rs.unit_code AS responder_unit_code, rs.last_lat AS responder_lat, rs.last_lon AS responder_lon
          FROM incidents i
          JOIN users u ON u.id = i.citizen_id
          LEFT JOIN users r ON r.id = i.assigned_responder_id
+         LEFT JOIN responder_status rs ON rs.user_id = i.assigned_responder_id
          WHERE i.tenant_id = $1 ${geo.clause}
          ORDER BY
            CASE i.severity WHEN 'CRITICAL' THEN 1 WHEN 'HIGH' THEN 2 WHEN 'MEDIUM' THEN 3 ELSE 4 END,
@@ -1075,8 +1102,14 @@ export async function buildApp(deps: AppDependencies): Promise<FastifyInstance> 
         lifecycle_state: string;
         severity: string;
         assigned_responder_id: string | null;
+        location_lat: number | null;
+        location_lon: number | null;
+        alarm_verification: string;
+        verification_note: string | null;
       }>(
-        'SELECT id, citizen_id, state_code, district_code, lifecycle_state, severity, assigned_responder_id FROM incidents WHERE id = $1 AND tenant_id = $2',
+        `SELECT id, citizen_id, state_code, district_code, lifecycle_state, severity, assigned_responder_id,
+                location_lat, location_lon, alarm_verification, verification_note
+         FROM incidents WHERE id = $1 AND tenant_id = $2`,
         [incidentId, u.tenantId]
       );
       const current = existing.rows[0];
@@ -1124,18 +1157,59 @@ export async function buildApp(deps: AppDependencies): Promise<FastifyInstance> 
       }
 
       const responderEligible =
-        u.role === 'RESPONDER' || u.role === 'AMBULANCE_OPERATOR' || u.role === 'HEALTH_WORKER';
+        u.role === 'RESPONDER' ||
+        u.role === 'AMBULANCE_OPERATOR' ||
+        u.role === 'HEALTH_WORKER' ||
+        u.role === 'DOCTOR' ||
+        u.role === 'HEALTH_CENTRE' ||
+        u.role === 'DISTRICT_HOSPITAL';
       const nextResponder =
         parsed.data.assignedResponderId ??
         current.assigned_responder_id ??
         (parsed.data.lifecycleState === 'ACKNOWLEDGED' && responderEligible ? u.sub : null);
       const nextSeverity = parsed.data.severity ?? current.severity;
+      const nextAlarmVerification = parsed.data.alarmVerification ?? current.alarm_verification;
+      const nextVerificationNote = parsed.data.verificationNote ?? current.verification_note;
+
+      let originLat: number | null = null;
+      let originLon: number | null = null;
+      if (nextResponder && parsed.data.lifecycleState === 'DISPATCHED') {
+        const respLoc = await deps.db.query<{ last_lat: number | null; last_lon: number | null }>(
+          'SELECT last_lat, last_lon FROM responder_status WHERE user_id = $1 AND tenant_id = $2',
+          [nextResponder, u.tenantId]
+        );
+        originLat = respLoc.rows[0]?.last_lat ?? null;
+        originLon = respLoc.rows[0]?.last_lon ?? null;
+      }
 
       await deps.db.query(
         `UPDATE incidents
-         SET lifecycle_state = $1, assigned_responder_id = $2, severity = $3, lamport_clock = lamport_clock + 1, updated_at = NOW()
-         WHERE id = $4 AND tenant_id = $5`,
-        [parsed.data.lifecycleState, nextResponder, nextSeverity, incidentId, u.tenantId]
+         SET lifecycle_state = $1,
+             assigned_responder_id = $2,
+             severity = $3,
+             alarm_verification = $4,
+             verification_note = $5,
+             dispatch_origin_lat = COALESCE($6, dispatch_origin_lat),
+             dispatch_origin_lon = COALESCE($7, dispatch_origin_lon),
+             dispatch_target_lat = COALESCE(dispatch_target_lat, $8),
+             dispatch_target_lon = COALESCE(dispatch_target_lon, $9),
+             dispatched_at = CASE WHEN $1 = 'DISPATCHED' AND dispatched_at IS NULL THEN NOW() ELSE dispatched_at END,
+             lamport_clock = lamport_clock + 1,
+             updated_at = NOW()
+         WHERE id = $10 AND tenant_id = $11`,
+        [
+          parsed.data.lifecycleState,
+          nextResponder,
+          nextSeverity,
+          nextAlarmVerification,
+          nextVerificationNote,
+          originLat,
+          originLon,
+          current.location_lat,
+          current.location_lon,
+          incidentId,
+          u.tenantId,
+        ]
       );
 
       await deps.db.query(
@@ -1149,6 +1223,7 @@ export async function buildApp(deps: AppDependencies): Promise<FastifyInstance> 
           JSON.stringify({
             from: current.lifecycle_state,
             to: parsed.data.lifecycleState,
+            alarmVerification: nextAlarmVerification,
             note: parsed.data.note ?? null,
           }),
         ]
@@ -1161,11 +1236,353 @@ export async function buildApp(deps: AppDependencies): Promise<FastifyInstance> 
         'INCIDENT_UPDATED',
         'incident',
         incidentId,
-        { to: parsed.data.lifecycleState },
+        { to: parsed.data.lifecycleState, alarmVerification: nextAlarmVerification },
         req.ip
       );
 
-      return { ok: true, lifecycleState: parsed.data.lifecycleState, assignedResponderId: nextResponder };
+      return {
+        ok: true,
+        lifecycleState: parsed.data.lifecycleState,
+        assignedResponderId: nextResponder,
+        alarmVerification: nextAlarmVerification,
+      };
+    }
+  );
+
+  // Explicit False/True Alarm Verification Endpoint
+  app.patch(
+    '/api/v1/incidents/:incidentId/verify-alarm',
+    { preHandler: requireCapability('responder:incidents:update_status') },
+    async (req, reply) => {
+      const { incidentId } = req.params as { incidentId: string };
+      if (!z.string().uuid().safeParse(incidentId).success) {
+        return reply.code(400).send({ error: 'INVALID_ID' });
+      }
+      const parsed = verifyAlarmSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return reply.code(400).send({ error: 'VALIDATION_ERROR', issues: parsed.error.issues });
+      }
+      const u = req.authUser!;
+
+      const existing = await deps.db.query<{
+        id: string;
+        citizen_id: string;
+        state_code: string | null;
+        district_code: string | null;
+        lifecycle_state: string;
+      }>(
+        'SELECT id, citizen_id, state_code, district_code, lifecycle_state FROM incidents WHERE id = $1 AND tenant_id = $2',
+        [incidentId, u.tenantId]
+      );
+      const current = existing.rows[0];
+      if (!current) {
+        return reply.code(404).send({ error: 'NOT_FOUND' });
+      }
+      if (
+        !canAccessRecordJurisdiction(
+          { role: u.role, userId: u.sub, stateCode: u.stateCode, districtCode: u.districtCode },
+          { citizenId: current.citizen_id, stateCode: current.state_code, districtCode: current.district_code }
+        )
+      ) {
+        return reply.code(403).send({
+          error: 'JURISDICTION_FORBIDDEN',
+          message: 'Incident belongs to another district or state outside your authorized jurisdiction.',
+        });
+      }
+
+      const nextLifecycle =
+        parsed.data.alarmStatus === 'FALSE_ALARM' ? 'CANCELLED' : current.lifecycle_state;
+
+      await deps.db.query(
+        `UPDATE incidents
+         SET alarm_verification = $1,
+             verified_by_user_id = $2,
+             verified_at = NOW(),
+             verification_note = $3,
+             lifecycle_state = $4,
+             lamport_clock = lamport_clock + 1,
+             updated_at = NOW()
+         WHERE id = $5 AND tenant_id = $6`,
+        [
+          parsed.data.alarmStatus,
+          u.sub,
+          parsed.data.verificationNote ?? null,
+          nextLifecycle,
+          incidentId,
+          u.tenantId,
+        ]
+      );
+
+      await deps.db.query(
+        `INSERT INTO incident_events (id, incident_id, tenant_id, actor_user_id, event_type, detail_json)
+         VALUES ($1, $2, $3, $4, $5, $6::jsonb)`,
+        [
+          randomUUID(),
+          incidentId,
+          u.tenantId,
+          u.sub,
+          parsed.data.alarmStatus === 'FALSE_ALARM' ? 'ALARM_MARKED_FALSE' : 'ALARM_VERIFIED_TRUE',
+          JSON.stringify({ verificationNote: parsed.data.verificationNote ?? null }),
+        ]
+      );
+
+      await recordAudit(
+        u.tenantId,
+        u.sub,
+        u.role,
+        parsed.data.alarmStatus === 'FALSE_ALARM' ? 'ALARM_FALSE_CANCELLED' : 'ALARM_VERIFIED_TRUE',
+        'incident',
+        incidentId,
+        { alarmStatus: parsed.data.alarmStatus },
+        req.ip
+      );
+
+      return { ok: true, alarmVerification: parsed.data.alarmStatus, lifecycleState: nextLifecycle };
+    }
+  );
+
+  // Immediate Support Dispatch to Exact Alert Location (District / Health Centre / Doctor / Ambulance / State / Central)
+  app.post(
+    '/api/v1/incidents/:incidentId/dispatch-support',
+    { preHandler: requireCapability('responder:incidents:update_status') },
+    async (req, reply) => {
+      const { incidentId } = req.params as { incidentId: string };
+      if (!z.string().uuid().safeParse(incidentId).success) {
+        return reply.code(400).send({ error: 'INVALID_ID' });
+      }
+      const parsed = dispatchSupportSchema.safeParse(req.body ?? {});
+      if (!parsed.success) {
+        return reply.code(400).send({ error: 'VALIDATION_ERROR', issues: parsed.error.issues });
+      }
+      const u = req.authUser!;
+
+      const existing = await deps.db.query<{
+        id: string;
+        citizen_id: string;
+        state_code: string | null;
+        district_code: string | null;
+        lifecycle_state: string;
+        alarm_verification: string;
+        location_lat: number | null;
+        location_lon: number | null;
+      }>(
+        `SELECT id, citizen_id, state_code, district_code, lifecycle_state, alarm_verification, location_lat, location_lon
+         FROM incidents WHERE id = $1 AND tenant_id = $2`,
+        [incidentId, u.tenantId]
+      );
+      const current = existing.rows[0];
+      if (!current) {
+        return reply.code(404).send({ error: 'NOT_FOUND' });
+      }
+      if (
+        !canAccessRecordJurisdiction(
+          { role: u.role, userId: u.sub, stateCode: u.stateCode, districtCode: u.districtCode },
+          { citizenId: current.citizen_id, stateCode: current.state_code, districtCode: current.district_code }
+        )
+      ) {
+        return reply.code(403).send({
+          error: 'JURISDICTION_FORBIDDEN',
+          message: 'Incident belongs to another district or state outside your authorized jurisdiction.',
+        });
+      }
+      if (current.alarm_verification === 'FALSE_ALARM' || current.lifecycle_state === 'CANCELLED') {
+        return reply.code(409).send({
+          error: 'FALSE_ALARM_CANNOT_DISPATCH',
+          message: 'Incident was marked as a False Alarm. Re-verify as True Emergency before deploying support.',
+        });
+      }
+
+      if (
+        parsed.data.supportOriginLat !== undefined &&
+        parsed.data.supportOriginLon !== undefined
+      ) {
+        const actorUnitCode = u.credentialId ?? `${u.role.slice(0, 4)}-${u.districtCode ?? 'DESK'}`;
+        await deps.db.query(
+          `INSERT INTO responder_status (user_id, tenant_id, unit_code, available, last_lat, last_lon, updated_at)
+           VALUES ($1, $2, $3, TRUE, $4, $5, NOW())
+           ON CONFLICT (user_id) DO UPDATE SET
+             last_lat = EXCLUDED.last_lat,
+             last_lon = EXCLUDED.last_lon,
+             updated_at = NOW()`,
+          [u.sub, u.tenantId, actorUnitCode, parsed.data.supportOriginLat, parsed.data.supportOriginLon]
+        );
+        await deps.db.query(
+          `INSERT INTO live_location_tracks (
+             id, tenant_id, user_id, user_role, incident_id, track_kind, unit_code,
+             state_code, district_code, latitude, longitude, accuracy_meters, captured_at
+           ) VALUES ($1, $2, $3, $4, $5, 'SUPPORT_UNIT', $6, $7, $8, $9, $10, 20, NOW())`,
+          [
+            randomUUID(),
+            u.tenantId,
+            u.sub,
+            u.role,
+            incidentId,
+            actorUnitCode,
+            u.stateCode ?? current.state_code,
+            u.districtCode ?? current.district_code,
+            parsed.data.supportOriginLat,
+            parsed.data.supportOriginLon,
+          ]
+        );
+      }
+
+      // Select requested unit OR nearest available responder in district/state OR fallback to acting facility/unit
+      let chosenId = parsed.data.responderId ?? null;
+      let chosenName = u.fullName;
+      let chosenUnit = u.credentialId ?? 'DIRECT-SUPPORT';
+      let originLat = parsed.data.supportOriginLat ?? null;
+      let originLon = parsed.data.supportOriginLon ?? null;
+
+      if (chosenId) {
+        const picked = await deps.db.query<{
+          user_id: string;
+          full_name: string;
+          unit_code: string;
+          last_lat: number | null;
+          last_lon: number | null;
+        }>(
+          `SELECT u.id AS user_id, u.full_name, COALESCE(rs.unit_code, u.credential_id, 'UNIT') AS unit_code, rs.last_lat, rs.last_lon
+           FROM users u
+           LEFT JOIN responder_status rs ON rs.user_id = u.id
+           WHERE u.id = $1 AND u.tenant_id = $2`,
+          [chosenId, u.tenantId]
+        );
+        if (picked.rows[0]) {
+          chosenName = picked.rows[0].full_name;
+          chosenUnit = picked.rows[0].unit_code;
+          originLat = originLat ?? picked.rows[0].last_lat;
+          originLon = originLon ?? picked.rows[0].last_lon;
+        }
+      } else {
+        const candidates = await deps.db.query<{
+          user_id: string;
+          full_name: string;
+          unit_code: string;
+          last_lat: number | null;
+          last_lon: number | null;
+          district_code: string | null;
+          state_code: string | null;
+        }>(
+          `SELECT rs.user_id, u.full_name, rs.unit_code, rs.last_lat, rs.last_lon, u.district_code, u.state_code
+           FROM responder_status rs
+           JOIN users u ON u.id = rs.user_id
+           WHERE rs.tenant_id = $1 AND rs.available = TRUE
+             AND ($2::text IS NULL OR u.district_code = $2 OR u.state_code = $3)`,
+          [u.tenantId, current.district_code, current.state_code]
+        );
+        if (candidates.rows.length > 0) {
+          const sorted = [...candidates.rows].sort((a, b) => {
+            const aDistSame = a.district_code === current.district_code ? 0 : 1;
+            const bDistSame = b.district_code === current.district_code ? 0 : 1;
+            if (aDistSame !== bDistSame) return aDistSame - bDistSame;
+            if (
+              current.location_lat !== null &&
+              current.location_lon !== null &&
+              a.last_lat !== null &&
+              a.last_lon !== null &&
+              b.last_lat !== null &&
+              b.last_lon !== null
+            ) {
+              return (
+                haversineKm(current.location_lat, current.location_lon, a.last_lat, a.last_lon) -
+                haversineKm(current.location_lat, current.location_lon, b.last_lat, b.last_lon)
+              );
+            }
+            return 0;
+          });
+          const best = sorted[0]!;
+          chosenId = best.user_id;
+          chosenName = best.full_name;
+          chosenUnit = best.unit_code;
+          originLat = originLat ?? best.last_lat;
+          originLon = originLon ?? best.last_lon;
+        } else {
+          chosenId = u.sub;
+        }
+      }
+
+      const distanceKm =
+        originLat !== null &&
+        originLon !== null &&
+        current.location_lat !== null &&
+        current.location_lon !== null
+          ? haversineKm(originLat, originLon, current.location_lat, current.location_lon)
+          : null;
+
+      await deps.db.query(
+        `UPDATE incidents
+         SET lifecycle_state = 'DISPATCHED',
+             alarm_verification = 'VERIFIED_TRUE',
+             verified_by_user_id = COALESCE(verified_by_user_id, $1),
+             verified_at = COALESCE(verified_at, NOW()),
+             assigned_responder_id = $2,
+             dispatch_origin_lat = $3,
+             dispatch_origin_lon = $4,
+             dispatch_target_lat = $5,
+             dispatch_target_lon = $6,
+             dispatched_at = NOW(),
+             lamport_clock = lamport_clock + 1,
+             updated_at = NOW()
+         WHERE id = $7 AND tenant_id = $8`,
+        [
+          u.sub,
+          chosenId,
+          originLat,
+          originLon,
+          current.location_lat,
+          current.location_lon,
+          incidentId,
+          u.tenantId,
+        ]
+      );
+
+      await deps.db.query(
+        `INSERT INTO incident_events (id, incident_id, tenant_id, actor_user_id, event_type, detail_json)
+         VALUES ($1, $2, $3, $4, 'SUPPORT_DISPATCHED_EXACT_LOCATION', $5::jsonb)`,
+        [
+          randomUUID(),
+          incidentId,
+          u.tenantId,
+          u.sub,
+          JSON.stringify({
+            assignedResponderId: chosenId,
+            unitCode: chosenUnit,
+            dispatchOrigin: originLat !== null && originLon !== null ? { lat: originLat, lon: originLon } : null,
+            dispatchTarget:
+              current.location_lat !== null && current.location_lon !== null
+                ? { lat: current.location_lat, lon: current.location_lon }
+                : null,
+            distanceKm,
+            note: parsed.data.note ?? null,
+          }),
+        ]
+      );
+
+      await recordAudit(
+        u.tenantId,
+        u.sub,
+        u.role,
+        'SUPPORT_DISPATCHED',
+        'incident',
+        incidentId,
+        { chosenId, chosenUnit, distanceKm },
+        req.ip
+      );
+
+      return {
+        ok: true,
+        lifecycleState: 'DISPATCHED',
+        alarmVerification: 'VERIFIED_TRUE',
+        assignedResponderId: chosenId,
+        assignedResponderName: chosenName,
+        assignedUnitCode: chosenUnit,
+        dispatchOrigin: originLat !== null && originLon !== null ? { lat: originLat, lon: originLon } : null,
+        dispatchTarget:
+          current.location_lat !== null && current.location_lon !== null
+            ? { lat: current.location_lat, lon: current.location_lon }
+            : null,
+        distanceKm,
+      };
     }
   );
 
@@ -1194,6 +1611,9 @@ export async function buildApp(deps: AppDependencies): Promise<FastifyInstance> 
         .object({
           available: z.boolean(),
           unitCode: z.string().trim().min(2).max(32).default('UNIT-FIELD'),
+          latitude: z.number().min(-90).max(90).optional(),
+          longitude: z.number().min(-180).max(180).optional(),
+          accuracyMeters: z.number().min(0).max(50000).optional(),
         })
         .safeParse(req.body);
       if (!body.success) {
@@ -1201,15 +1621,133 @@ export async function buildApp(deps: AppDependencies): Promise<FastifyInstance> 
       }
       const u = req.authUser!;
       await deps.db.query(
-        `INSERT INTO responder_status (user_id, tenant_id, unit_code, available, updated_at)
-         VALUES ($1, $2, $3, $4, NOW())
+        `INSERT INTO responder_status (user_id, tenant_id, unit_code, available, last_lat, last_lon, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, NOW())
          ON CONFLICT (user_id) DO UPDATE SET
            available = EXCLUDED.available,
            unit_code = EXCLUDED.unit_code,
+           last_lat = COALESCE(EXCLUDED.last_lat, responder_status.last_lat),
+           last_lon = COALESCE(EXCLUDED.last_lon, responder_status.last_lon),
            updated_at = NOW()`,
-        [u.sub, u.tenantId, body.data.unitCode, body.data.available]
+        [
+          u.sub,
+          u.tenantId,
+          body.data.unitCode,
+          body.data.available,
+          body.data.latitude ?? null,
+          body.data.longitude ?? null,
+        ]
       );
+
+      if (body.data.latitude !== undefined && body.data.longitude !== undefined) {
+        await deps.db.query(
+          `INSERT INTO live_location_tracks (
+             id, tenant_id, user_id, user_role, track_kind, unit_code,
+             state_code, district_code, latitude, longitude, accuracy_meters, captured_at
+           ) VALUES ($1, $2, $3, $4, 'SUPPORT_UNIT', $5, $6, $7, $8, $9, $10, NOW())`,
+          [
+            randomUUID(),
+            u.tenantId,
+            u.sub,
+            u.role,
+            body.data.unitCode,
+            u.stateCode ?? null,
+            u.districtCode ?? null,
+            body.data.latitude,
+            body.data.longitude,
+            body.data.accuracyMeters ?? 25,
+          ]
+        );
+      }
+
       return { ok: true, available: body.data.available };
+    }
+  );
+
+  // Live Location Recording & Jurisdiction-Scoped Trail (Where alert came from + where support responds from)
+  app.post(
+    '/api/v1/geo/live-location',
+    { preHandler: requireAuth },
+    async (req, reply) => {
+      const parsed = liveLocationSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return reply.code(400).send({ error: 'VALIDATION_ERROR', issues: parsed.error.issues });
+      }
+      const u = req.authUser!;
+      const d = parsed.data;
+      const capturedAt = d.capturedAt ?? new Date().toISOString();
+      const id = randomUUID();
+      const unitCode = d.unitCode ?? u.credentialId ?? u.role;
+
+      await deps.db.query(
+        `INSERT INTO live_location_tracks (
+           id, tenant_id, user_id, user_role, incident_id, track_kind, unit_code,
+           state_code, district_code, latitude, longitude, accuracy_meters, captured_at
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+        [
+          id,
+          u.tenantId,
+          u.sub,
+          u.role,
+          d.incidentId ?? null,
+          d.trackKind,
+          unitCode,
+          u.stateCode ?? null,
+          u.districtCode ?? null,
+          d.latitude,
+          d.longitude,
+          d.accuracyMeters,
+          capturedAt,
+        ]
+      );
+
+      if (d.trackKind === 'SUPPORT_UNIT') {
+        await deps.db.query(
+          `INSERT INTO responder_status (user_id, tenant_id, unit_code, available, last_lat, last_lon, updated_at)
+           VALUES ($1, $2, $3, TRUE, $4, $5, NOW())
+           ON CONFLICT (user_id) DO UPDATE SET
+             unit_code = EXCLUDED.unit_code,
+             last_lat = EXCLUDED.last_lat,
+             last_lon = EXCLUDED.last_lon,
+             updated_at = NOW()`,
+          [u.sub, u.tenantId, unitCode, d.latitude, d.longitude]
+        );
+      } else if (d.incidentId) {
+        await deps.db.query(
+          `UPDATE incidents
+           SET location_lat = $1, location_lon = $2, location_accuracy = $3, location_consent = TRUE, updated_at = NOW()
+           WHERE id = $4 AND tenant_id = $5 AND citizen_id = $6`,
+          [d.latitude, d.longitude, d.accuracyMeters, d.incidentId, u.tenantId, u.sub]
+        );
+      }
+
+      return reply.code(201).send({
+        ok: true,
+        id,
+        trackKind: d.trackKind,
+        latitude: d.latitude,
+        longitude: d.longitude,
+        capturedAt,
+      });
+    }
+  );
+
+  app.get(
+    '/api/v1/geo/live-locations',
+    { preHandler: requireCapability('responder:incidents:read') },
+    async (req) => {
+      const u = req.authUser!;
+      const geo = buildGeoSqlFilter(u, 'lt', 2);
+      const res = await deps.db.query(
+        `SELECT lt.*, u.full_name
+         FROM live_location_tracks lt
+         JOIN users u ON u.id = lt.user_id
+         WHERE lt.tenant_id = $1 ${geo.clause}
+         ORDER BY lt.captured_at DESC
+         LIMIT 120`,
+        [u.tenantId, ...geo.params]
+      );
+      return { locations: res.rows };
     }
   );
 

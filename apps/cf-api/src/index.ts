@@ -142,6 +142,16 @@ function json(req: Request, env: Env, data: unknown, status = 200): Response {
   });
 }
 
+function haversineKm(lat1: number, lon1: number, lat2: number, lon2: number): number {
+  const R = 6371;
+  const dLat = ((lat2 - lat1) * Math.PI) / 180;
+  const dLon = ((lon2 - lon1) * Math.PI) / 180;
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos((lat1 * Math.PI) / 180) * Math.cos((lat2 * Math.PI) / 180) * Math.sin(dLon / 2) ** 2;
+  return Number((R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))).toFixed(2));
+}
+
 function geoClause(user: TokenClaims, alias = 'i'): { sql: string; params: unknown[] } {
   const lvl = getJurisdictionLevel(user.role);
   if (lvl === 'NATIONAL') return { sql: '', params: [] };
@@ -503,6 +513,28 @@ export default {
             .bind(crypto.randomUUID(), sid, erssRef, stateCode, districtCode, env.ERSS_112_GATEWAY_URL ? 'LIVE_GATEWAY' : 'SANDBOX_SIMULATED', erssStatus, JSON.stringify({ serviceNumber: '112', stateCode, districtCode }))
             .run();
         }
+        if (hasConsent && loc?.latitude !== undefined && loc?.longitude !== undefined) {
+          await env.DB.prepare(
+            `INSERT INTO live_location_tracks (
+               id, tenant_id, user_id, user_role, incident_id, track_kind,
+               state_code, district_code, latitude, longitude, accuracy_meters, captured_at
+             ) VALUES (?, ?, ?, ?, ?, 'ALERT_ORIGIN', ?, ?, ?, ?, ?, ?)`
+          )
+            .bind(
+              crypto.randomUUID(),
+              u.tenantId,
+              u.sub,
+              u.role,
+              sid,
+              stateCode,
+              districtCode,
+              loc.latitude,
+              loc.longitude,
+              loc.accuracyMeters ?? 25,
+              nowIso
+            )
+            .run();
+        }
         await audit(u.tenantId, u.sub, u.role, 'INCIDENT_SYNCED', 'incident', sid, { stateCode, districtCode, erssRef });
         return json(req, env, {
           deduplicated: false,
@@ -541,10 +573,12 @@ export default {
         if (u instanceof Response) return u;
         const g = geoClause(u, 'i');
         const rows = await env.DB.prepare(
-          `SELECT i.*, u.full_name AS citizen_name, r.full_name AS responder_name
+          `SELECT i.*, u.full_name AS citizen_name, r.full_name AS responder_name,
+                  rs.unit_code AS responder_unit_code, rs.last_lat AS responder_lat, rs.last_lon AS responder_lon
            FROM incidents i
            JOIN users u ON u.id = i.citizen_id
            LEFT JOIN users r ON r.id = i.assigned_responder_id
+           LEFT JOIN responder_status rs ON rs.user_id = i.assigned_responder_id
            WHERE i.tenant_id = ? ${g.sql}
            ORDER BY CASE i.severity WHEN 'CRITICAL' THEN 1 WHEN 'HIGH' THEN 2 WHEN 'MEDIUM' THEN 3 ELSE 4 END, i.created_at DESC
            LIMIT 300`
@@ -559,7 +593,13 @@ export default {
         if (u instanceof Response) return u;
         const parts = path.split('/');
         const incidentId = parts[4] ?? '';
-        const b = (await req.json()) as { lifecycleState: IncidentLifecycleState; assignedResponderId?: string; severity?: string };
+        const b = (await req.json()) as {
+          lifecycleState: IncidentLifecycleState;
+          assignedResponderId?: string;
+          severity?: string;
+          alarmVerification?: string;
+          verificationNote?: string;
+        };
         if (b.assignedResponderId && !hasCapability(u.role, 'command:incidents:allocate')) {
           return json(req, env, { error: 'FORBIDDEN', message: 'Role cannot allocate responders' }, 403);
         }
@@ -571,13 +611,197 @@ export default {
         if (!canTransitionLifecycleState(cur.lifecycle_state as IncidentLifecycleState, b.lifecycleState)) {
           return json(req, env, { error: 'INVALID_LIFECYCLE_TRANSITION' }, 409);
         }
-        const nextResp = b.assignedResponderId ?? cur.assigned_responder_id ?? null;
-        const nextSev = b.severity ?? cur.severity;
-        await env.DB.prepare("UPDATE incidents SET lifecycle_state = ?, assigned_responder_id = ?, severity = ?, lamport_clock = lamport_clock + 1, updated_at = datetime('now') WHERE id = ?")
-          .bind(b.lifecycleState, nextResp, nextSev, incidentId)
+        const nextResp = (b.assignedResponderId ?? cur.assigned_responder_id ?? null) as string | null;
+        const nextSev = String(b.severity ?? cur.severity);
+        const nextVerify = String(b.alarmVerification ?? cur.alarm_verification ?? 'UNVERIFIED');
+        const nextVerifyNote = (b.verificationNote ?? cur.verification_note ?? null) as string | null;
+        let originLat: number | null = null;
+        let originLon: number | null = null;
+        if (nextResp && b.lifecycleState === 'DISPATCHED') {
+          const rsLoc = await env.DB.prepare('SELECT last_lat, last_lon FROM responder_status WHERE user_id = ?')
+            .bind(nextResp)
+            .first<{ last_lat: number | null; last_lon: number | null }>();
+          originLat = rsLoc?.last_lat ?? null;
+          originLon = rsLoc?.last_lon ?? null;
+        }
+        await env.DB.prepare(
+          `UPDATE incidents
+           SET lifecycle_state = ?, assigned_responder_id = ?, severity = ?,
+               alarm_verification = ?, verification_note = ?,
+               dispatch_origin_lat = COALESCE(?, dispatch_origin_lat),
+               dispatch_origin_lon = COALESCE(?, dispatch_origin_lon),
+               dispatch_target_lat = COALESCE(dispatch_target_lat, ?),
+               dispatch_target_lon = COALESCE(dispatch_target_lon, ?),
+               dispatched_at = CASE WHEN ? = 'DISPATCHED' AND dispatched_at IS NULL THEN datetime('now') ELSE dispatched_at END,
+               lamport_clock = lamport_clock + 1, updated_at = datetime('now')
+           WHERE id = ?`
+        )
+          .bind(
+            b.lifecycleState,
+            nextResp,
+            nextSev,
+            nextVerify,
+            nextVerifyNote,
+            originLat,
+            originLon,
+            cur.location_lat ?? null,
+            cur.location_lon ?? null,
+            b.lifecycleState,
+            incidentId
+          )
           .run();
-        await audit(u.tenantId, u.sub, u.role, 'INCIDENT_UPDATED', 'incident', incidentId, { to: b.lifecycleState });
-        return json(req, env, { ok: true, lifecycleState: b.lifecycleState });
+        await audit(u.tenantId, u.sub, u.role, 'INCIDENT_UPDATED', 'incident', incidentId, { to: b.lifecycleState, alarmVerification: nextVerify });
+        return json(req, env, { ok: true, lifecycleState: b.lifecycleState, alarmVerification: nextVerify });
+      }
+
+      if (path.startsWith('/api/v1/incidents/') && path.endsWith('/verify-alarm') && req.method === 'PATCH') {
+        const u = await requireCap('responder:incidents:update_status');
+        if (u instanceof Response) return u;
+        const parts = path.split('/');
+        const incidentId = parts[4] ?? '';
+        const b = (await req.json()) as { alarmStatus: 'VERIFIED_TRUE' | 'FALSE_ALARM'; verificationNote?: string };
+        if (b.alarmStatus !== 'VERIFIED_TRUE' && b.alarmStatus !== 'FALSE_ALARM') {
+          return json(req, env, { error: 'VALIDATION_ERROR', message: 'alarmStatus must be VERIFIED_TRUE or FALSE_ALARM' }, 400);
+        }
+        const cur = await env.DB.prepare('SELECT * FROM incidents WHERE id = ? AND tenant_id = ?').bind(incidentId, u.tenantId).first<Record<string, unknown>>();
+        if (!cur) return json(req, env, { error: 'NOT_FOUND' }, 404);
+        if (!canAccessRecordJurisdiction({ role: u.role, userId: u.sub, stateCode: u.stateCode, districtCode: u.districtCode }, { citizenId: String(cur.citizen_id), stateCode: cur.state_code as string | null, districtCode: cur.district_code as string | null })) {
+          return json(req, env, { error: 'JURISDICTION_FORBIDDEN', message: 'Incident is outside your authorized district/state jurisdiction.' }, 403);
+        }
+        const nextLifecycle = b.alarmStatus === 'FALSE_ALARM' ? 'CANCELLED' : String(cur.lifecycle_state);
+        await env.DB.prepare(
+          `UPDATE incidents
+           SET alarm_verification = ?, verified_by_user_id = ?, verified_at = datetime('now'),
+               verification_note = ?, lifecycle_state = ?, lamport_clock = lamport_clock + 1, updated_at = datetime('now')
+           WHERE id = ?`
+        )
+          .bind(b.alarmStatus, u.sub, b.verificationNote ?? null, nextLifecycle, incidentId)
+          .run();
+        await audit(u.tenantId, u.sub, u.role, b.alarmStatus === 'FALSE_ALARM' ? 'ALARM_FALSE_CANCELLED' : 'ALARM_VERIFIED_TRUE', 'incident', incidentId, { alarmStatus: b.alarmStatus });
+        return json(req, env, { ok: true, alarmVerification: b.alarmStatus, lifecycleState: nextLifecycle });
+      }
+
+      if (path.startsWith('/api/v1/incidents/') && path.endsWith('/dispatch-support') && req.method === 'POST') {
+        const u = await requireCap('responder:incidents:update_status');
+        if (u instanceof Response) return u;
+        const parts = path.split('/');
+        const incidentId = parts[4] ?? '';
+        const b = ((await req.json().catch(() => ({}))) ?? {}) as {
+          responderId?: string;
+          supportOriginLat?: number;
+          supportOriginLon?: number;
+          note?: string;
+        };
+        const cur = await env.DB.prepare('SELECT * FROM incidents WHERE id = ? AND tenant_id = ?').bind(incidentId, u.tenantId).first<Record<string, unknown>>();
+        if (!cur) return json(req, env, { error: 'NOT_FOUND' }, 404);
+        if (!canAccessRecordJurisdiction({ role: u.role, userId: u.sub, stateCode: u.stateCode, districtCode: u.districtCode }, { citizenId: String(cur.citizen_id), stateCode: cur.state_code as string | null, districtCode: cur.district_code as string | null })) {
+          return json(req, env, { error: 'JURISDICTION_FORBIDDEN', message: 'Incident is outside your authorized district/state jurisdiction.' }, 403);
+        }
+        if (cur.alarm_verification === 'FALSE_ALARM' || cur.lifecycle_state === 'CANCELLED') {
+          return json(req, env, { error: 'FALSE_ALARM_CANNOT_DISPATCH', message: 'Incident was marked False Alarm. Re-verify as True Emergency first.' }, 409);
+        }
+
+        if (typeof b.supportOriginLat === 'number' && typeof b.supportOriginLon === 'number') {
+          const actorUnitCode = u.credentialId ?? `${u.role.slice(0, 4)}-${u.districtCode ?? 'DESK'}`;
+          await env.DB.prepare(
+            `INSERT INTO responder_status (user_id, tenant_id, unit_code, available, last_lat, last_lon, updated_at)
+             VALUES (?, ?, ?, 1, ?, ?, datetime('now'))
+             ON CONFLICT (user_id) DO UPDATE SET last_lat=excluded.last_lat, last_lon=excluded.last_lon, updated_at=datetime('now')`
+          )
+            .bind(u.sub, u.tenantId, actorUnitCode, b.supportOriginLat, b.supportOriginLon)
+            .run();
+          await env.DB.prepare(
+            `INSERT INTO live_location_tracks (
+               id, tenant_id, user_id, user_role, incident_id, track_kind, unit_code,
+               state_code, district_code, latitude, longitude, accuracy_meters, captured_at
+             ) VALUES (?, ?, ?, ?, ?, 'SUPPORT_UNIT', ?, ?, ?, ?, ?, 20, datetime('now'))`
+          )
+            .bind(crypto.randomUUID(), u.tenantId, u.sub, u.role, incidentId, actorUnitCode, u.stateCode ?? cur.state_code ?? null, u.districtCode ?? cur.district_code ?? null, b.supportOriginLat, b.supportOriginLon)
+            .run();
+        }
+
+        let chosenId = b.responderId ?? null;
+        let chosenName = u.fullName;
+        let chosenUnit = u.credentialId ?? 'DIRECT-SUPPORT';
+        let originLat: number | null = typeof b.supportOriginLat === 'number' ? b.supportOriginLat : null;
+        let originLon: number | null = typeof b.supportOriginLon === 'number' ? b.supportOriginLon : null;
+
+        if (chosenId) {
+          const picked = await env.DB.prepare(
+            "SELECT u.id AS user_id, u.full_name, COALESCE(rs.unit_code, u.credential_id, 'UNIT') AS unit_code, rs.last_lat, rs.last_lon FROM users u LEFT JOIN responder_status rs ON rs.user_id = u.id WHERE u.id = ? AND u.tenant_id = ?"
+          )
+            .bind(chosenId, u.tenantId)
+            .first<Record<string, unknown>>();
+          if (picked) {
+            chosenName = String(picked.full_name);
+            chosenUnit = String(picked.unit_code);
+            originLat = originLat ?? (picked.last_lat !== null ? Number(picked.last_lat) : null);
+            originLon = originLon ?? (picked.last_lon !== null ? Number(picked.last_lon) : null);
+          }
+        } else {
+          const candidates = await env.DB.prepare(
+            'SELECT rs.user_id, u.full_name, rs.unit_code, rs.last_lat, rs.last_lon, u.district_code FROM responder_status rs JOIN users u ON u.id = rs.user_id WHERE rs.tenant_id = ? AND rs.available = 1 AND (? IS NULL OR u.district_code = ? OR u.state_code = ?)'
+          )
+            .bind(u.tenantId, cur.district_code ?? null, cur.district_code ?? null, cur.state_code ?? null)
+            .all<Record<string, unknown>>();
+          if (candidates.results.length > 0) {
+            const tLat = cur.location_lat !== null ? Number(cur.location_lat) : null;
+            const tLon = cur.location_lon !== null ? Number(cur.location_lon) : null;
+            const sorted = [...candidates.results].sort((a, bRow) => {
+              const aSame = a.district_code === cur.district_code ? 0 : 1;
+              const bSame = bRow.district_code === cur.district_code ? 0 : 1;
+              if (aSame !== bSame) return aSame - bSame;
+              if (tLat !== null && tLon !== null && a.last_lat !== null && a.last_lon !== null && bRow.last_lat !== null && bRow.last_lon !== null) {
+                return haversineKm(tLat, tLon, Number(a.last_lat), Number(a.last_lon)) - haversineKm(tLat, tLon, Number(bRow.last_lat), Number(bRow.last_lon));
+              }
+              return 0;
+            });
+            const best = sorted[0]!;
+            chosenId = String(best.user_id);
+            chosenName = String(best.full_name);
+            chosenUnit = String(best.unit_code);
+            originLat = originLat ?? (best.last_lat !== null ? Number(best.last_lat) : null);
+            originLon = originLon ?? (best.last_lon !== null ? Number(best.last_lon) : null);
+          } else {
+            chosenId = u.sub;
+          }
+        }
+
+        const tLat = cur.location_lat !== null ? Number(cur.location_lat) : null;
+        const tLon = cur.location_lon !== null ? Number(cur.location_lon) : null;
+        const distanceKm = originLat !== null && originLon !== null && tLat !== null && tLon !== null ? haversineKm(originLat, originLon, tLat, tLon) : null;
+
+        await env.DB.prepare(
+          `UPDATE incidents
+           SET lifecycle_state = 'DISPATCHED',
+               alarm_verification = 'VERIFIED_TRUE',
+               verified_by_user_id = COALESCE(verified_by_user_id, ?),
+               verified_at = COALESCE(verified_at, datetime('now')),
+               assigned_responder_id = ?,
+               dispatch_origin_lat = ?,
+               dispatch_origin_lon = ?,
+               dispatch_target_lat = ?,
+               dispatch_target_lon = ?,
+               dispatched_at = datetime('now'),
+               lamport_clock = lamport_clock + 1,
+               updated_at = datetime('now')
+           WHERE id = ?`
+        )
+          .bind(u.sub, chosenId, originLat, originLon, tLat, tLon, incidentId)
+          .run();
+
+        await audit(u.tenantId, u.sub, u.role, 'SUPPORT_DISPATCHED', 'incident', incidentId, { chosenId, chosenUnit, distanceKm });
+        return json(req, env, {
+          ok: true,
+          lifecycleState: 'DISPATCHED',
+          alarmVerification: 'VERIFIED_TRUE',
+          assignedResponderId: chosenId,
+          assignedResponderName: chosenName,
+          assignedUnitCode: chosenUnit,
+          dispatchOrigin: originLat !== null && originLon !== null ? { lat: originLat, lon: originLon } : null,
+          dispatchTarget: tLat !== null && tLon !== null ? { lat: tLat, lon: tLon } : null,
+          distanceKm,
+        });
       }
 
       if (path === '/api/v1/responders' && req.method === 'GET') {
@@ -597,14 +821,83 @@ export default {
       if (path === '/api/v1/responder/availability' && req.method === 'PUT') {
         const u = await requireCap('responder:availability:update');
         if (u instanceof Response) return u;
-        const b = (await req.json()) as { available: boolean; unitCode?: string };
+        const b = (await req.json()) as { available: boolean; unitCode?: string; latitude?: number; longitude?: number; accuracyMeters?: number };
         await env.DB.prepare(
-          `INSERT INTO responder_status (user_id, tenant_id, unit_code, available, updated_at) VALUES (?, ?, ?, ?, datetime('now'))
-           ON CONFLICT (user_id) DO UPDATE SET available=excluded.available, unit_code=excluded.unit_code, updated_at=datetime('now')`
+          `INSERT INTO responder_status (user_id, tenant_id, unit_code, available, last_lat, last_lon, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, datetime('now'))
+           ON CONFLICT (user_id) DO UPDATE SET
+             available=excluded.available,
+             unit_code=excluded.unit_code,
+             last_lat=COALESCE(excluded.last_lat, responder_status.last_lat),
+             last_lon=COALESCE(excluded.last_lon, responder_status.last_lon),
+             updated_at=datetime('now')`
         )
-          .bind(u.sub, u.tenantId, b.unitCode ?? 'UNIT-FIELD', b.available ? 1 : 0)
+          .bind(u.sub, u.tenantId, b.unitCode ?? 'UNIT-FIELD', b.available ? 1 : 0, b.latitude ?? null, b.longitude ?? null)
           .run();
+        if (typeof b.latitude === 'number' && typeof b.longitude === 'number') {
+          await env.DB.prepare(
+            `INSERT INTO live_location_tracks (id, tenant_id, user_id, user_role, track_kind, unit_code, state_code, district_code, latitude, longitude, accuracy_meters, captured_at)
+             VALUES (?, ?, ?, ?, 'SUPPORT_UNIT', ?, ?, ?, ?, ?, ?, datetime('now'))`
+          )
+            .bind(crypto.randomUUID(), u.tenantId, u.sub, u.role, b.unitCode ?? 'UNIT-FIELD', u.stateCode ?? null, u.districtCode ?? null, b.latitude, b.longitude, b.accuracyMeters ?? 25)
+            .run();
+        }
         return json(req, env, { ok: true, available: b.available });
+      }
+
+      if (path === '/api/v1/geo/live-location' && req.method === 'POST') {
+        const u = await auth();
+        if (u instanceof Response) return u;
+        const b = (await req.json()) as {
+          latitude: number;
+          longitude: number;
+          accuracyMeters?: number;
+          trackKind?: 'ALERT_ORIGIN' | 'SUPPORT_UNIT' | 'CITIZEN_LIVE';
+          incidentId?: string;
+          unitCode?: string;
+          capturedAt?: string;
+        };
+        if (typeof b.latitude !== 'number' || typeof b.longitude !== 'number') {
+          return json(req, env, { error: 'INVALID_COORDINATES' }, 400);
+        }
+        const id = crypto.randomUUID();
+        const trackKind = b.trackKind ?? 'SUPPORT_UNIT';
+        const capturedAt = b.capturedAt ?? new Date().toISOString();
+        const unitCode = b.unitCode ?? u.credentialId ?? u.role;
+        await env.DB.prepare(
+          `INSERT INTO live_location_tracks (id, tenant_id, user_id, user_role, incident_id, track_kind, unit_code, state_code, district_code, latitude, longitude, accuracy_meters, captured_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+          .bind(id, u.tenantId, u.sub, u.role, b.incidentId ?? null, trackKind, unitCode, u.stateCode ?? null, u.districtCode ?? null, b.latitude, b.longitude, b.accuracyMeters ?? 20, capturedAt)
+          .run();
+        if (trackKind === 'SUPPORT_UNIT') {
+          await env.DB.prepare(
+            `INSERT INTO responder_status (user_id, tenant_id, unit_code, available, last_lat, last_lon, updated_at)
+             VALUES (?, ?, ?, 1, ?, ?, datetime('now'))
+             ON CONFLICT (user_id) DO UPDATE SET unit_code=excluded.unit_code, last_lat=excluded.last_lat, last_lon=excluded.last_lon, updated_at=datetime('now')`
+          )
+            .bind(u.sub, u.tenantId, unitCode, b.latitude, b.longitude)
+            .run();
+        } else if (b.incidentId) {
+          await env.DB.prepare(
+            "UPDATE incidents SET location_lat = ?, location_lon = ?, location_accuracy = ?, location_consent = 1, updated_at = datetime('now') WHERE id = ? AND tenant_id = ? AND citizen_id = ?"
+          )
+            .bind(b.latitude, b.longitude, b.accuracyMeters ?? 20, b.incidentId, u.tenantId, u.sub)
+            .run();
+        }
+        return json(req, env, { ok: true, id, trackKind, latitude: b.latitude, longitude: b.longitude, capturedAt }, 201);
+      }
+
+      if (path === '/api/v1/geo/live-locations' && req.method === 'GET') {
+        const u = await requireCap('responder:incidents:read');
+        if (u instanceof Response) return u;
+        const g = geoClause(u, 'lt');
+        const rows = await env.DB.prepare(
+          `SELECT lt.*, u.full_name FROM live_location_tracks lt JOIN users u ON u.id = lt.user_id WHERE lt.tenant_id = ? ${g.sql} ORDER BY lt.captured_at DESC LIMIT 120`
+        )
+          .bind(u.tenantId, ...g.params)
+          .all();
+        return json(req, env, { locations: rows.results });
       }
 
       if (path === '/api/v1/governance/devices' && req.method === 'GET') {

@@ -12,13 +12,23 @@ export interface MapMarkerItem {
   kind: 'INCIDENT_CRITICAL' | 'INCIDENT_HIGH' | 'INCIDENT_NORMAL' | 'RESPONDER' | 'CITIZEN_GPS';
 }
 
+export interface MapRouteItem {
+  id: string;
+  from: [number, number];
+  to: [number, number];
+  label?: string;
+  color?: string;
+}
+
 export function InteractiveEmergencyMap({
   markers,
+  routes = [],
   center = [23.3441, 85.3096],
   zoom = 5,
   heightClass = 'h-80',
 }: {
   markers: MapMarkerItem[];
+  routes?: MapRouteItem[];
   center?: [number, number];
   zoom?: number;
   heightClass?: string;
@@ -83,6 +93,27 @@ export function InteractiveEmergencyMap({
         L.marker([m.lat, m.lon], { icon }).bindPopup(popupHtml).addTo(layerGroup);
       }
 
+      for (const r of routes) {
+        if (
+          !Number.isFinite(r.from[0]) ||
+          !Number.isFinite(r.from[1]) ||
+          !Number.isFinite(r.to[0]) ||
+          !Number.isFinite(r.to[1])
+        ) {
+          continue;
+        }
+        bounds.push(r.from, r.to);
+        const poly = L.polyline([r.from, r.to], {
+          color: r.color ?? '#0d9488',
+          weight: 3,
+          dashArray: '6 6',
+          opacity: 0.85,
+        }).addTo(layerGroup);
+        if (r.label) {
+          poly.bindTooltip(r.label, { sticky: true });
+        }
+      }
+
       if (bounds.length === 1) {
         map.setView(bounds[0]!, 13);
       } else if (bounds.length > 1) {
@@ -97,7 +128,7 @@ export function InteractiveEmergencyMap({
         mapInstanceRef.current.removeLayer(layerGroup);
       }
     };
-  }, [markers, center[0], center[1], zoom]);
+  }, [markers, routes, center[0], center[1], zoom]);
 
   useEffect(() => {
     return () => {

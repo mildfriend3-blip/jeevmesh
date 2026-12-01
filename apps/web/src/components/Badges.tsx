@@ -1,5 +1,6 @@
 import React from 'react';
 import type {
+  AlarmVerificationState,
   DataProvenance,
   DeliveryState,
   IncidentLifecycleState,
@@ -64,6 +65,25 @@ export function LifecycleBadge({ state }: { state: IncidentLifecycleState }) {
   return (
     <span className="inline-flex items-center rounded-md border border-jm-border bg-jm-elevated px-2 py-0.5 font-mono text-[11px] font-medium text-jm-text">
       {state}
+    </span>
+  );
+}
+
+export function AlarmVerificationBadge({ state }: { state?: AlarmVerificationState | string | null }) {
+  const val = (state ?? 'UNVERIFIED') as AlarmVerificationState;
+  const styles: Record<AlarmVerificationState, string> = {
+    UNVERIFIED: 'bg-amber-500/15 text-amber-600 dark:text-amber-300 border-amber-500/40',
+    VERIFIED_TRUE: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 border-emerald-500/40',
+    FALSE_ALARM: 'bg-zinc-500/15 text-zinc-500 dark:text-zinc-400 border-zinc-500/40',
+  };
+  const labels: Record<AlarmVerificationState, string> = {
+    UNVERIFIED: 'ALARM: UNVERIFIED',
+    VERIFIED_TRUE: 'TRUE EMERGENCY',
+    FALSE_ALARM: 'FALSE ALARM',
+  };
+  return (
+    <span className={`inline-flex items-center rounded-md border px-2 py-0.5 font-mono text-[10px] font-bold ${styles[val] ?? styles.UNVERIFIED}`}>
+      {labels[val] ?? 'ALARM: UNVERIFIED'}
     </span>
   );
 }

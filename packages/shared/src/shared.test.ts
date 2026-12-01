@@ -85,10 +85,17 @@ describe('@jeevmesh/shared state machine & RBAC', () => {
     assert.equal(resolveLifecycleConflict('ON_SCENE', 2, 'ACKNOWLEDGED', 5), 'ON_SCENE');
   });
 
-  it('enforces least-privilege RBAC', () => {
+  it('enforces least-privilege RBAC and full dispatch/triage permissions across District, State, and Central logins', () => {
     assert.equal(hasCapability('CITIZEN', 'citizen:sos:create'), true);
     assert.equal(hasCapability('CITIZEN', 'command:incidents:allocate'), false);
     assert.equal(hasCapability('HEALTH_ANALYST', 'analytics:aggregated:read'), true);
     assert.equal(hasCapability('HEALTH_ANALYST', 'governance:devices:manage'), false);
+
+    for (const opRole of ['DISTRICT_HOSPITAL', 'STATE_MINISTRY', 'CENTRAL_MINISTRY', 'HEALTH_CENTRE'] as const) {
+      assert.equal(hasCapability(opRole, 'responder:incidents:acknowledge'), true);
+      assert.equal(hasCapability(opRole, 'responder:incidents:update_status'), true);
+      assert.equal(hasCapability(opRole, 'responder:availability:update'), true);
+      assert.equal(hasCapability(opRole, 'command:incidents:allocate'), true);
+    }
   });
 });
