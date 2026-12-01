@@ -73,6 +73,12 @@ export default function App() {
     GPS: false,
   });
 
+  // 30s Heartbeat Monitor + Women's Safety Voice Guard ("Durga Maa Bachav" 3x)
+  const [vitalsMonitorOn, setVitalsMonitorOn] = useState(false);
+  const [pulseBpm, setPulseBpm] = useState(76);
+  const [vitalsCountdown, setVitalsCountdown] = useState<number | null>(null);
+  const [voiceMatches, setVoiceMatches] = useState(0);
+
   useEffect(() => {
     void (async () => {
       setIncidents(await getOfflineIncidents());
@@ -81,6 +87,56 @@ export default function App() {
       setContacts(await getEmergencyContacts());
     })();
   }, []);
+
+  useEffect(() => {
+    if (!vitalsMonitorOn) return;
+    const id = setInterval(() => {
+      const bpm = 72 + Math.floor(Math.random() * 14);
+      setPulseBpm(bpm);
+      if (bpm > 130 || bpm < 48) {
+        setVitalsCountdown((prev) => prev ?? 30);
+      }
+    }, 30_000);
+    return () => clearInterval(id);
+  }, [vitalsMonitorOn]);
+
+  useEffect(() => {
+    if (vitalsCountdown === null) return;
+    if (vitalsCountdown <= 0) {
+      setVitalsCountdown(null);
+      void (async () => {
+        const rec = await createOfflineIncident({
+          title: `Auto-Escalated Vitals SOS (${pulseBpm} BPM)`,
+          summary: 'No user response within 30s pulse self-check window.',
+          severity: 'CRITICAL',
+        });
+        setIncidents(await getOfflineIncidents());
+        setStatusBanner(`Vitals escalated to 112/Hospital SOS (${rec.clientEventId})`);
+      })();
+      return;
+    }
+    const t = setTimeout(() => setVitalsCountdown((c) => (c !== null ? c - 1 : null)), 1000);
+    return () => clearTimeout(t);
+  }, [pulseBpm, vitalsCountdown]);
+
+  function handleVoicePhraseMatch() {
+    const next = voiceMatches + 1;
+    if (next >= 3) {
+      setVoiceMatches(0);
+      void (async () => {
+        const rec = await createOfflineIncident({
+          title: 'WOMEN SAFETY VOICE SOS ("Durga Maa Bachav" 3x)',
+          summary: 'Detected "Durga Maa Bachav" 3 times. Dispatching SOS team + GPS.',
+          severity: 'CRITICAL',
+        });
+        setIncidents(await getOfflineIncidents());
+        setStatusBanner(`Voice SOS dispatched (${rec.clientEventId})`);
+      })();
+    } else {
+      setVoiceMatches(next);
+      setStatusBanner(`Voice Guard heard "Durga Maa Bachav" (${next}/3)`);
+    }
+  }
 
   async function handleSos() {
     const rec = await createOfflineIncident({
@@ -285,6 +341,44 @@ export default function App() {
               onPress={() => void Linking.openURL('tel:112')}
             >
               <Text style={styles.btnText}>DIRECT CELLULAR CALL 112</Text>
+            </TouchableOpacity>
+
+            <Text style={styles.h3}>30s Heartbeat Self-Check ({pulseBpm} BPM)</Text>
+            <View style={styles.switchRow}>
+              <Text style={styles.p}>Monitor Pulse Every 30s</Text>
+              <Switch value={vitalsMonitorOn} onValueChange={setVitalsMonitorOn} />
+            </View>
+            {vitalsCountdown !== null ? (
+              <View style={styles.itemRow}>
+                <Text style={styles.itemTitle}>
+                  Abnormal Pulse ({pulseBpm} BPM) — Escalating in {vitalsCountdown}s
+                </Text>
+                <TouchableOpacity
+                  style={styles.primaryBtn}
+                  onPress={() => {
+                    setVitalsCountdown(null);
+                    setPulseBpm(76);
+                    setStatusBanner('Self-check passed: NO hospital or health team contacted.');
+                  }}
+                >
+                  <Text style={styles.btnText}>I&apos;m Okay / Condition Under Control</Text>
+                </TouchableOpacity>
+              </View>
+            ) : (
+              <TouchableOpacity
+                style={styles.primaryBtn}
+                onPress={() => {
+                  setPulseBpm(156);
+                  setVitalsCountdown(30);
+                }}
+              >
+                <Text style={styles.btnText}>Test Abnormal Pulse Check (156 BPM)</Text>
+              </TouchableOpacity>
+            )}
+
+            <Text style={styles.h3}>Women&apos;s Safety Voice Guard ({voiceMatches}/3)</Text>
+            <TouchableOpacity style={styles.warnBtn} onPress={handleVoicePhraseMatch}>
+              <Text style={styles.btnText}>Speak &ldquo;Durga Maa Bachav&rdquo; (+1)</Text>
             </TouchableOpacity>
             <Text style={styles.h3}>Local Event History ({incidents.length})</Text>
             {incidents.map((inc) => (

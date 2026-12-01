@@ -234,5 +234,60 @@ describe('@jeevmesh/api India hierarchy, role-specific logins & ERSS-112', () =>
     });
     assert.equal(crossDistrictMutate.statusCode, 403);
     assert.equal(crossDistrictMutate.json().error, 'JURISDICTION_FORBIDDEN');
+
+    // Clickable district inspector enforces same strict geo boundaries
+    const ranchiSelfSummary = await app.inject({
+      method: 'GET',
+      url: '/api/v1/geo/district/JH-RANCHI/summary',
+      headers: { authorization: `Bearer ${ranchiHospToken}` },
+    });
+    assert.equal(ranchiSelfSummary.statusCode, 200);
+
+    const ranchiCrossSummary = await app.inject({
+      method: 'GET',
+      url: '/api/v1/geo/district/JH-DHANBAD/summary',
+      headers: { authorization: `Bearer ${ranchiHospToken}` },
+    });
+    assert.equal(ranchiCrossSummary.statusCode, 403);
+
+    const stateDhanbadSummary = await app.inject({
+      method: 'GET',
+      url: '/api/v1/geo/district/JH-DHANBAD/summary',
+      headers: { authorization: `Bearer ${jhMinistryToken}` },
+    });
+    assert.equal(stateDhanbadSummary.statusCode, 200);
+
+    // State Ministry user triggering personal SOS must succeed (never 403)
+    const now = new Date();
+    const stateUserSos = await app.inject({
+      method: 'POST',
+      url: '/api/v1/incidents/sync',
+      headers: { authorization: `Bearer ${jhMinistryToken}` },
+      payload: {
+        clientEventId: randomUUID(),
+        title: 'Personal SOS by Official',
+        summary: 'Every signed-in role can trigger emergency SOS',
+        severity: 'CRITICAL',
+        source: 'MANUAL_SOS',
+        provenance: 'LIVE_VERIFIED',
+        stateCode: 'JH',
+        districtCode: 'JH-RANCHI',
+        connect112: true,
+        lamportClock: 1,
+        createdAt: now.toISOString(),
+        expiresAt: new Date(now.getTime() + 3600_000).toISOString(),
+      },
+    });
+    assert.equal(stateUserSos.statusCode, 201);
+
+    // Nearest responders spatial endpoint
+    const nearest = await app.inject({
+      method: 'GET',
+      url: '/api/v1/geo/nearest-responders?lat=23.3441&lon=85.3096',
+      headers: { authorization: `Bearer ${centralToken}` },
+    });
+    assert.equal(nearest.statusCode, 200);
+    assert.ok(nearest.json().nearest.length >= 1);
+    assert.equal(typeof nearest.json().nearest[0].distanceKm, 'number');
   });
 });

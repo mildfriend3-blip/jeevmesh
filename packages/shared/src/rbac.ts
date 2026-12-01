@@ -33,6 +33,10 @@ const ROLE_CAPABILITIES: Record<UserRole, readonly Capability[]> = {
     'citizen:account:delete',
   ],
   HEALTH_WORKER: [
+    'citizen:sos:create',
+    'citizen:profile:manage',
+    'citizen:contacts:manage',
+    'citizen:permissions:manage',
     'citizen:account:export',
     'citizen:account:delete',
     'responder:incidents:read',
@@ -42,6 +46,10 @@ const ROLE_CAPABILITIES: Record<UserRole, readonly Capability[]> = {
     'clinical:triage:write',
   ],
   DOCTOR: [
+    'citizen:sos:create',
+    'citizen:profile:manage',
+    'citizen:contacts:manage',
+    'citizen:permissions:manage',
     'citizen:account:export',
     'citizen:account:delete',
     'responder:incidents:read',
@@ -50,6 +58,10 @@ const ROLE_CAPABILITIES: Record<UserRole, readonly Capability[]> = {
     'clinical:triage:write',
   ],
   AMBULANCE_OPERATOR: [
+    'citizen:sos:create',
+    'citizen:profile:manage',
+    'citizen:contacts:manage',
+    'citizen:permissions:manage',
     'citizen:account:export',
     'citizen:account:delete',
     'responder:incidents:read',
@@ -59,6 +71,10 @@ const ROLE_CAPABILITIES: Record<UserRole, readonly Capability[]> = {
     'ambulance:dispatch:accept',
   ],
   HEALTH_CENTRE: [
+    'citizen:sos:create',
+    'citizen:profile:manage',
+    'citizen:contacts:manage',
+    'citizen:permissions:manage',
     'citizen:account:export',
     'citizen:account:delete',
     'responder:incidents:read',
@@ -68,6 +84,10 @@ const ROLE_CAPABILITIES: Record<UserRole, readonly Capability[]> = {
     'analytics:aggregated:read',
   ],
   DISTRICT_HOSPITAL: [
+    'citizen:sos:create',
+    'citizen:profile:manage',
+    'citizen:contacts:manage',
+    'citizen:permissions:manage',
     'citizen:account:export',
     'citizen:account:delete',
     'responder:incidents:read',
@@ -80,6 +100,10 @@ const ROLE_CAPABILITIES: Record<UserRole, readonly Capability[]> = {
     'analytics:aggregated:read',
   ],
   STATE_MINISTRY: [
+    'citizen:sos:create',
+    'citizen:profile:manage',
+    'citizen:contacts:manage',
+    'citizen:permissions:manage',
     'citizen:account:export',
     'citizen:account:delete',
     'responder:incidents:read',
@@ -90,6 +114,10 @@ const ROLE_CAPABILITIES: Record<UserRole, readonly Capability[]> = {
     'analytics:aggregated:read',
   ],
   CENTRAL_MINISTRY: [
+    'citizen:sos:create',
+    'citizen:profile:manage',
+    'citizen:contacts:manage',
+    'citizen:permissions:manage',
     'citizen:account:export',
     'citizen:account:delete',
     'responder:incidents:read',
@@ -131,6 +159,7 @@ const ROLE_CAPABILITIES: Record<UserRole, readonly Capability[]> = {
     'analytics:aggregated:read',
   ],
   GOVERNANCE_ADMIN: [
+    'citizen:sos:create',
     'citizen:account:export',
     'citizen:account:delete',
     'governance:devices:manage',
@@ -139,6 +168,7 @@ const ROLE_CAPABILITIES: Record<UserRole, readonly Capability[]> = {
     'governance:audit:read',
   ],
   HEALTH_ANALYST: [
+    'citizen:sos:create',
     'citizen:account:export',
     'citizen:account:delete',
     'analytics:aggregated:read',

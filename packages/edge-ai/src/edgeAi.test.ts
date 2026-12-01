@@ -2,6 +2,8 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   MultiSensorIngestionPipeline,
+  VoiceDistressDetector,
+  evaluate30SecHeartbeatCheck,
   evaluateAllSensors,
   evaluateSyntheticBenchmark,
   runOnDeviceSafetyInference,
@@ -107,5 +109,29 @@ describe('@jeevmesh/edge-ai', () => {
     const p = new MultiSensorIngestionPipeline();
     const res = runOnDeviceSafetyInference(p, t0);
     assert.match(res.advisoryDisclaimer, /NOT provide medical diagnoses/i);
+  });
+
+  it('triggers women safety SOS after 3x "Durga Maa Bachav" utterances in rolling window', () => {
+    const detector = new VoiceDistressDetector(3, 20_000);
+    const s1 = detector.processTranscript('durga maa bachav', 1000);
+    assert.equal(s1.triggered, false);
+    assert.equal(s1.matchesInWindow, 1);
+
+    const s2 = detector.processTranscript('durga ma bchav', 4000);
+    assert.equal(s2.triggered, false);
+    assert.equal(s2.matchesInWindow, 2);
+
+    const s3 = detector.processTranscript('durga maa bachao please', 7000);
+    assert.equal(s3.triggered, true);
+    assert.equal(s3.matchesInWindow, 3);
+  });
+
+  it('detects abnormal 30s heartbeat check and stays normal inside safe band', () => {
+    const ok = evaluate30SecHeartbeatCheck(78, 98);
+    assert.equal(ok.abnormal, false);
+
+    const high = evaluate30SecHeartbeatCheck(156, 97);
+    assert.equal(high.abnormal, true);
+    assert.match(high.reason ?? '', /Elevated heart rate/);
   });
 });

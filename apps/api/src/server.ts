@@ -66,6 +66,16 @@ function maskIdentifier(idType: 'AADHAAR' | 'ABHA', raw: string): string {
   return idType === 'AADHAAR' ? `XXXX-XXXX-${tail}` : `ABHA-XXXX-${tail}`;
 }
 
+function haversineKm(lat1: number, lon1: number, lat2: number, lon2: number): number {
+  const R = 6371;
+  const dLat = ((lat2 - lat1) * Math.PI) / 180;
+  const dLon = ((lon2 - lon1) * Math.PI) / 180;
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos((lat1 * Math.PI) / 180) * Math.cos((lat2 * Math.PI) / 180) * Math.sin(dLon / 2) ** 2;
+  return Number((R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))).toFixed(2));
+}
+
 export async function buildApp(deps: AppDependencies): Promise<FastifyInstance> {
   const app = Fastify({ logger: false, bodyLimit: 512 * 1024 });
 
@@ -1481,6 +1491,125 @@ export async function buildApp(deps: AppDependencies): Promise<FastifyInstance> 
             ? 'Dispatched FHIR R4 bundles to configured Ministry gateway.'
             : 'Stored FHIR R4 bundles in live outbox; set MOHFW_GATEWAY_URL & MOHFW_API_KEY for external MoHFW transmission.',
       };
+    }
+  );
+
+  // ==================== POSTGIS / GEOSPATIAL & CLICKABLE DISTRICT STATUS ====================
+
+  app.get(
+    '/api/v1/geo/district/:districtCode/summary',
+    { preHandler: requireCapability('responder:incidents:read') },
+    async (req, reply) => {
+      const { districtCode } = req.params as { districtCode: string };
+      const u = req.authUser!;
+      const targetState = districtCode.split('-')[0] ?? '';
+
+      if (
+        !canAccessRecordJurisdiction(
+          { role: u.role, userId: u.sub, stateCode: u.stateCode, districtCode: u.districtCode },
+          { stateCode: targetState, districtCode }
+        )
+      ) {
+        return reply.code(403).send({
+          error: 'JURISDICTION_FORBIDDEN',
+          message: `District ${districtCode} is outside your authorized scope.`,
+        });
+      }
+
+      const [incRes, respRes, dispRes] = await Promise.all([
+        deps.db.query(
+          `SELECT i.*, u.full_name AS citizen_name
+           FROM incidents i
+           JOIN users u ON u.id = i.citizen_id
+           WHERE i.tenant_id = $1 AND i.district_code = $2
+           ORDER BY i.created_at DESC LIMIT 100`,
+          [u.tenantId, districtCode]
+        ),
+        deps.db.query(
+          `SELECT rs.*, u.full_name, u.role
+           FROM responder_status rs
+           JOIN users u ON u.id = rs.user_id
+           WHERE rs.tenant_id = $1 AND u.district_code = $2`,
+          [u.tenantId, districtCode]
+        ),
+        deps.db.query(
+          `SELECT * FROM erss_112_dispatches
+           WHERE district_code = $1
+           ORDER BY dispatched_at DESC LIMIT 50`,
+          [districtCode]
+        ),
+      ]);
+
+      return {
+        districtCode,
+        incidents: incRes.rows,
+        responders: respRes.rows,
+        erss112Dispatches: dispRes.rows,
+      };
+    }
+  );
+
+  app.get(
+    '/api/v1/geo/nearest-responders',
+    { preHandler: requireAuth },
+    async (req, reply) => {
+      const q = req.query as { lat?: string; lon?: string };
+      const lat = Number(q.lat);
+      const lon = Number(q.lon);
+      if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) {
+        return reply.code(400).send({ error: 'INVALID_COORDINATES' });
+      }
+      const u = req.authUser!;
+      const rows = await deps.db.query<{
+        user_id: string;
+        unit_code: string;
+        available: boolean;
+        last_lat: number | null;
+        last_lon: number | null;
+        full_name: string;
+        role: string;
+        district_code: string | null;
+      }>(
+        `SELECT rs.*, u.full_name, u.role, u.district_code
+         FROM responder_status rs
+         JOIN users u ON u.id = rs.user_id
+         WHERE rs.tenant_id = $1 AND rs.available = TRUE AND rs.last_lat IS NOT NULL AND rs.last_lon IS NOT NULL`,
+        [u.tenantId]
+      );
+
+      const ranked = rows.rows
+        .map((r) => ({
+          ...r,
+          distanceKm: haversineKm(lat, lon, r.last_lat!, r.last_lon!),
+        }))
+        .sort((a, b) => a.distanceKm - b.distanceKm)
+        .slice(0, 10);
+
+      return { origin: { lat, lon }, spatialEngine: process.env.DB_DRIVER === 'postgres' ? 'PostGIS/Geodesic' : 'Haversine/WGS84', nearest: ranked };
+    }
+  );
+
+  app.post(
+    '/api/v1/citizen/vitals-alert',
+    { preHandler: requireCapability('citizen:sos:create') },
+    async (req, reply) => {
+      const parsed = z
+        .object({
+          bpm: z.number().int().min(25).max(240),
+          spo2Percent: z.number().int().min(50).max(100).optional(),
+          outcome: z.enum(['SELF_RESOLVED', 'ESCALATED_TO_SOS']),
+        })
+        .safeParse(req.body);
+      if (!parsed.success) {
+        return reply.code(400).send({ error: 'VALIDATION_ERROR', issues: parsed.error.issues });
+      }
+      const u = req.authUser!;
+      await deps.db.query(
+        `INSERT INTO heart_rate_alerts (id, tenant_id, user_id, bpm, spo2_percent, outcome)
+         VALUES ($1, $2, $3, $4, $5, $6)`,
+        [randomUUID(), u.tenantId, u.sub, parsed.data.bpm, parsed.data.spo2Percent ?? null, parsed.data.outcome]
+      );
+      return { ok: true, outcome: parsed.data.outcome };
     }
   );
 

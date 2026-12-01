@@ -210,3 +210,13 @@ CREATE TABLE IF NOT EXISTS ministry_sync_outbox (
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   synced_at TEXT
 );
+
+CREATE TABLE IF NOT EXISTS heart_rate_alerts (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  bpm INTEGER NOT NULL,
+  spo2_percent INTEGER,
+  outcome TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);

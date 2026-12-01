@@ -21,8 +21,9 @@ interface AppContextValue {
   isEffectivelyOffline: boolean;
   localIncidents: IncidentRecord[];
   refreshLocalIncidents: () => Promise<void>;
-  syncPendingQueue: () => Promise<{ synced: number; unknown: number }>;
+  syncPendingQueue: () => Promise<{ synced: number; unknown: number; lastError?: string }>;
   syncing: boolean;
+  lastSyncError: string | null;
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
@@ -38,6 +39,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [browserOnline, setBrowserOnline] = useState(true);
   const [localIncidents, setLocalIncidents] = useState<IncidentRecord[]>([]);
   const [syncing, setSyncing] = useState(false);
+  const [lastSyncError, setLastSyncError] = useState<string | null>(null);
 
   useEffect(() => {
     const savedTheme = localStorage.getItem(THEME_KEY);
@@ -106,12 +108,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       return { synced: 0, unknown: 0 };
     }
     setSyncing(true);
+    setLastSyncError(null);
     let synced = 0;
     let unknown = 0;
+    let lastError: string | undefined;
     try {
       const all = await loadLocalIncidents();
       const pending = all.filter(
-        (i) => i.deliveryState === 'QUEUED' || i.deliveryState === 'DELIVERY_UNKNOWN' || i.deliveryState === 'SENT'
+        (i) =>
+          i.deliveryState === 'QUEUED' ||
+          i.deliveryState === 'DELIVERY_UNKNOWN' ||
+          i.deliveryState === 'SENT' ||
+          i.deliveryState === 'FAILED'
       );
       for (const inc of pending) {
         if (Date.now() > new Date(inc.expiresAt).getTime()) {
@@ -161,6 +169,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             await updateLocalIncidentDelivery(inc.clientEventId, 'DELIVERY_UNKNOWN');
             unknown += 1;
           } else {
+            lastError = err instanceof Error ? err.message : 'Sync rejected by server';
+            setLastSyncError(lastError);
             await updateLocalIncidentDelivery(inc.clientEventId, 'FAILED');
           }
         }
@@ -169,7 +179,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     } finally {
       setSyncing(false);
     }
-    return { synced, unknown };
+    return { synced, unknown, lastError };
   }, [isEffectivelyOffline, refreshLocalIncidents, simulateOffline, token]);
 
   // Automatic flush when connectivity returns
@@ -196,6 +206,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         refreshLocalIncidents,
         syncPendingQueue,
         syncing,
+        lastSyncError,
       }}
     >
       {children}

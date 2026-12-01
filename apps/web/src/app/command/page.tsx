@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Building2, Compass, PhoneCall, RefreshCw, ShieldCheck, Users } from 'lucide-react';
+import { Building2, Compass, PhoneCall, RefreshCw, ShieldCheck, Users, X } from 'lucide-react';
 import {
   INDIA_STATES_AND_UTS,
   getAllDistrictEntries,
@@ -12,6 +12,7 @@ import {
 import { apiRequest } from '@/lib/api';
 import { useAppContext } from '@/components/ThemeAndSessionContext';
 import { LifecycleBadge, ProvenanceBadge, SeverityBadge } from '@/components/Badges';
+import { InteractiveEmergencyMap, type MapMarkerItem } from '@/components/InteractiveEmergencyMap';
 
 interface CommandIncident {
   id: string;
@@ -55,24 +56,42 @@ export default function CommandPortalPage() {
   const [syncNote, setSyncNote] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [stateFilter, setStateFilter] = useState<string>('ALL');
+  const [districtSearch, setDistrictSearch] = useState('');
+
+  // Clickable District Inspector State
+  const [selectedDistrictDetail, setSelectedDistrictDetail] = useState<{
+    districtCode: string;
+    districtName: string;
+    stateName: string;
+    incidents: CommandIncident[];
+    responders: ResponderRow[];
+  } | null>(null);
+  const [loadingDistrict, setLoadingDistrict] = useState(false);
 
   const allDistricts = useMemo(() => getAllDistrictEntries(), []);
 
   const visibleDistricts = useMemo(() => {
     if (!user) return [];
+    let list = allDistricts;
     if (user.jurisdictionLevel === 'NATIONAL') {
-      return stateFilter === 'ALL'
-        ? allDistricts.slice(0, 60)
-        : allDistricts.filter((d) => d.stateCode === stateFilter);
+      if (stateFilter !== 'ALL') list = list.filter((d) => d.stateCode === stateFilter);
+    } else if (user.jurisdictionLevel === 'STATE' && user.stateCode) {
+      list = list.filter((d) => d.stateCode === user.stateCode);
+    } else if (user.districtCode) {
+      list = list.filter((d) => d.districtCode === user.districtCode);
+    } else {
+      list = [];
     }
-    if (user.jurisdictionLevel === 'STATE' && user.stateCode) {
-      return allDistricts.filter((d) => d.stateCode === user.stateCode);
+    if (districtSearch.trim()) {
+      const q = districtSearch.toLowerCase();
+      list = list.filter(
+        (d) => d.districtName.toLowerCase().includes(q) || d.districtCode.toLowerCase().includes(q)
+      );
     }
-    if (user.districtCode) {
-      return allDistricts.filter((d) => d.districtCode === user.districtCode);
-    }
-    return [];
-  }, [allDistricts, stateFilter, user]);
+    return stateFilter === 'ALL' && !districtSearch && user.jurisdictionLevel === 'NATIONAL'
+      ? list.slice(0, 72)
+      : list;
+  }, [allDistricts, districtSearch, stateFilter, user]);
 
   const loadCommandView = useCallback(async () => {
     if (!token || isEffectivelyOffline) return;
@@ -93,7 +112,7 @@ export default function CommandPortalPage() {
         }>('/api/v1/ministry/gateway-status', { token, simulateOffline });
         setGatewayStatus(gw);
       } catch {
-        // Optional for roles without analytics capability
+        // Optional
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load command dashboard');
@@ -104,34 +123,50 @@ export default function CommandPortalPage() {
     void loadCommandView();
   }, [loadCommandView]);
 
+  async function inspectDistrict(districtCode: string, districtName: string, stateName: string) {
+    if (!token) return;
+    setLoadingDistrict(true);
+    setError(null);
+    try {
+      const res = await apiRequest<{
+        districtCode: string;
+        incidents: CommandIncident[];
+        responders: ResponderRow[];
+      }>(`/api/v1/geo/district/${encodeURIComponent(districtCode)}/summary`, { token, simulateOffline });
+      setSelectedDistrictDetail({
+        districtCode,
+        districtName,
+        stateName,
+        incidents: res.incidents,
+        responders: res.responders,
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Cannot inspect district');
+    } finally {
+      setLoadingDistrict(false);
+    }
+  }
+
   async function allocateResponder(incidentId: string, responderId: string) {
     if (!token || !responderId) return;
-    try {
-      await apiRequest(`/api/v1/incidents/${incidentId}/status`, {
-        method: 'PATCH',
-        token,
-        simulateOffline,
-        body: { lifecycleState: 'DISPATCHED', assignedResponderId: responderId },
-      });
-      await loadCommandView();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Allocation failed');
-    }
+    await apiRequest(`/api/v1/incidents/${incidentId}/status`, {
+      method: 'PATCH',
+      token,
+      simulateOffline,
+      body: { lifecycleState: 'DISPATCHED', assignedResponderId: responderId },
+    });
+    await loadCommandView();
   }
 
   async function reprioritize(incidentId: string, currentState: IncidentLifecycleState, severity: IncidentSeverity) {
     if (!token) return;
-    try {
-      await apiRequest(`/api/v1/incidents/${incidentId}/status`, {
-        method: 'PATCH',
-        token,
-        simulateOffline,
-        body: { lifecycleState: currentState, severity },
-      });
-      await loadCommandView();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Reprioritization failed');
-    }
+    await apiRequest(`/api/v1/incidents/${incidentId}/status`, {
+      method: 'PATCH',
+      token,
+      simulateOffline,
+      body: { lifecycleState: currentState, severity },
+    });
+    await loadCommandView();
   }
 
   async function triggerMinistrySync() {
@@ -149,6 +184,42 @@ export default function CommandPortalPage() {
     }
   }
 
+  const mapMarkers: MapMarkerItem[] = useMemo(() => {
+    const activeIncidents = selectedDistrictDetail ? selectedDistrictDetail.incidents : incidents;
+    const activeResponders = selectedDistrictDetail ? selectedDistrictDetail.responders : responders;
+    const markers: MapMarkerItem[] = [];
+    for (const i of activeIncidents) {
+      if (i.location_consent && i.location_lat !== null && i.location_lon !== null) {
+        markers.push({
+          id: i.id,
+          lat: i.location_lat,
+          lon: i.location_lon,
+          label: `${i.severity}: ${i.title}`,
+          sublabel: `${i.district_code ?? ''} · ${i.lifecycle_state}`,
+          kind:
+            i.severity === 'CRITICAL'
+              ? 'INCIDENT_CRITICAL'
+              : i.severity === 'HIGH'
+                ? 'INCIDENT_HIGH'
+                : 'INCIDENT_NORMAL',
+        });
+      }
+    }
+    for (const r of activeResponders) {
+      if (r.last_lat !== null && r.last_lon !== null) {
+        markers.push({
+          id: r.user_id,
+          lat: r.last_lat,
+          lon: r.last_lon,
+          label: `${r.unit_code} (${r.available ? 'Available' : 'Busy'})`,
+          sublabel: r.full_name,
+          kind: 'RESPONDER',
+        });
+      }
+    }
+    return markers;
+  }, [incidents, responders, selectedDistrictDetail]);
+
   const openCount = incidents.filter((i) => i.lifecycle_state !== 'RESOLVED' && i.lifecycle_state !== 'CANCELLED').length;
   const criticalCount = incidents.filter((i) => i.severity === 'CRITICAL' && i.lifecycle_state !== 'RESOLVED').length;
 
@@ -158,7 +229,7 @@ export default function CommandPortalPage() {
         <div>
           <h1 className="text-2xl font-bold">Portal C · District Hospital &amp; Ministry Command</h1>
           <p className="text-xs text-jm-muted">
-            Hierarchical command enforcing strict District, State/UT, and Central Ministry record isolation.
+            Interactive OpenStreetMap/PostGIS GPS visualization and clickable 791-district command center.
           </p>
         </div>
         <button
@@ -172,9 +243,8 @@ export default function CommandPortalPage() {
 
       {!token && (
         <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-xs">
-          Sign in as <strong>DISTRICT_HOSPITAL</strong>, <strong>STATE_MINISTRY</strong>,{' '}
-          <strong>CENTRAL_MINISTRY</strong>, or <strong>COMMANDER</strong> on Overview to view
-          your authorized jurisdiction.
+          Sign in as <strong>DISTRICT_HOSPITAL</strong>, <strong>STATE_MINISTRY</strong>, or{' '}
+          <strong>CENTRAL_MINISTRY</strong> on the Home page to inspect your authorized jurisdiction.
         </div>
       )}
 
@@ -206,16 +276,15 @@ export default function CommandPortalPage() {
               Ministry of Health Live Records Bridge · {gatewayStatus.fhirStandard}
             </div>
             <div className="text-jm-muted">
-              Mode: <span className="font-mono font-semibold">{gatewayStatus.gatewayMode}</span> · Live
-              Verified Records: <strong>{gatewayStatus.liveRecordsCount}</strong> · Demo Records:{' '}
-              <strong>{gatewayStatus.demoRecordsCount}</strong>
+              Mode: <span className="font-mono font-semibold">{gatewayStatus.gatewayMode}</span> · Live Verified:{' '}
+              <strong>{gatewayStatus.liveRecordsCount}</strong> · Demo: <strong>{gatewayStatus.demoRecordsCount}</strong>
             </div>
             {syncNote && <div className="font-medium text-emerald-500">{syncNote}</div>}
           </div>
           <button
             type="button"
             onClick={() => void triggerMinistrySync()}
-            className="rounded-lg bg-jm-brand px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90"
+            className="rounded-lg bg-jm-brand px-3 py-1.5 text-xs font-semibold text-white"
           >
             Sync Live Records to Ministry Outbox
           </button>
@@ -238,10 +307,10 @@ export default function CommandPortalPage() {
           </div>
         </div>
         <div className="rounded-xl border border-jm-border bg-jm-surface p-4">
-          <div className="text-xs text-jm-muted">ERSS-112 &amp; Link Status</div>
+          <div className="text-xs text-jm-muted">ERSS-112 &amp; Spatial DB</div>
           <div className="mt-1 inline-flex items-center gap-1.5 text-sm font-bold text-jm-brand">
             <PhoneCall className="h-3.5 w-3.5" />
-            {isEffectivelyOffline ? 'OFFLINE / LOCAL ONLY' : '112 BRIDGE + BLE MESH'}
+            {isEffectivelyOffline ? 'OFFLINE / LOCAL' : 'POSTGIS + 112 READY'}
           </div>
         </div>
       </div>
@@ -251,44 +320,19 @@ export default function CommandPortalPage() {
           <div className="mb-3 flex items-center justify-between">
             <div className="flex items-center gap-2 text-sm font-bold">
               <Compass className="h-4 w-4 text-jm-brand" />
-              Jurisdiction Coordinate Plot
+              Live WGS84 / PostGIS Map
             </div>
-            <span className="text-[11px] text-jm-muted">Demo &amp; Verified Markers</span>
+            {selectedDistrictDetail && (
+              <button
+                type="button"
+                onClick={() => setSelectedDistrictDetail(null)}
+                className="text-xs font-semibold text-jm-brand hover:underline"
+              >
+                Clear District Filter
+              </button>
+            )}
           </div>
-          <svg
-            viewBox="0 0 360 240"
-            className="w-full rounded-xl border border-jm-border bg-jm-bg"
-            role="img"
-            aria-label="Jurisdiction tactical map"
-          >
-            <defs>
-              <pattern id="jm-grid" width="30" height="30" patternUnits="userSpaceOnUse">
-                <path d="M 30 0 L 0 0 0 30" fill="none" stroke="currentColor" strokeOpacity="0.08" />
-              </pattern>
-            </defs>
-            <rect width="360" height="240" fill="url(#jm-grid)" />
-            {incidents
-              .filter((i) => i.location_consent && i.location_lat !== null && i.location_lon !== null)
-              .map((inc, idx) => {
-                const x = Math.min(330, Math.max(30, 50 + ((inc.location_lon! - 68) / 30) * 260));
-                const y = Math.min(210, Math.max(30, 210 - ((inc.location_lat! - 8) / 29) * 180));
-                const fill =
-                  inc.severity === 'CRITICAL'
-                    ? '#ef4444'
-                    : inc.severity === 'HIGH'
-                      ? '#f59e0b'
-                      : '#14b8a6';
-                return (
-                  <g key={inc.id}>
-                    <circle cx={x} cy={y} r={10} fill={fill} fillOpacity={0.2} />
-                    <circle cx={x} cy={y} r={4.5} fill={fill} />
-                    <text x={x + 8} y={y + 4} fontSize="9" fill="currentColor" opacity="0.85">
-                      {inc.district_code ?? `#${idx + 1}`}
-                    </text>
-                  </g>
-                );
-              })}
-          </svg>
+          <InteractiveEmergencyMap markers={mapMarkers} heightClass="h-72" />
         </section>
 
         <section className="space-y-3 rounded-2xl border border-jm-border bg-jm-surface p-5 lg:col-span-7">
@@ -376,41 +420,120 @@ export default function CommandPortalPage() {
         </section>
       </div>
 
-      {/* National / State / District Hospital Directory Scope Explorer */}
+      {/* Selected Clickable District Inspector */}
+      {selectedDistrictDetail && (
+        <section className="rounded-2xl border-2 border-jm-brand bg-jm-surface p-5">
+          <div className="mb-3 flex items-center justify-between">
+            <div>
+              <h2 className="text-base font-bold text-jm-brand">
+                Live District Status: {selectedDistrictDetail.districtName} ({selectedDistrictDetail.stateName})
+              </h2>
+              <div className="font-mono text-xs text-jm-muted">
+                District Code: {selectedDistrictDetail.districtCode} · Hospital ID: HOSP-
+                {selectedDistrictDetail.districtCode}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setSelectedDistrictDetail(null)}
+              className="rounded-lg border border-jm-border p-1.5 text-jm-muted hover:text-jm-text"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+
+          {loadingDistrict ? (
+            <div className="text-xs text-jm-muted">Loading district activity...</div>
+          ) : selectedDistrictDetail.incidents.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-jm-border p-4 text-xs text-jm-muted">
+              No active SOS or emergency incidents reported in {selectedDistrictDetail.districtName}. Responders on
+              duty: {selectedDistrictDetail.responders.length}.
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {selectedDistrictDetail.incidents.map((inc) => (
+                <div
+                  key={inc.id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-jm-border bg-jm-elevated p-3 text-xs"
+                >
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <SeverityBadge severity={inc.severity} />
+                      <span className="font-bold">{inc.title}</span>
+                      <ProvenanceBadge provenance={inc.provenance} />
+                    </div>
+                    <div className="mt-1 text-jm-muted">
+                      Citizen: {inc.citizen_name} · 112 Ref: {inc.erss112_reference_id ?? 'N/A'}
+                    </div>
+                  </div>
+                  <LifecycleBadge state={inc.lifecycle_state} />
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Clickable District Hospital Explorer */}
       {user && (
         <section className="rounded-2xl border border-jm-border bg-jm-surface p-5">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-sm font-bold">
               <Building2 className="h-4 w-4 text-jm-brand" />
-              Authorized District Hospital Nodes ({allDistricts.length} National · 36 States/UTs)
+              Click Any District to Inspect Live Activity ({allDistricts.length} National · 36 States/UTs)
             </div>
-            {user.jurisdictionLevel === 'NATIONAL' && (
-              <select
-                value={stateFilter}
-                onChange={(e) => setStateFilter(e.target.value)}
+            <div className="flex flex-wrap gap-2">
+              <input
+                value={districtSearch}
+                onChange={(e) => setDistrictSearch(e.target.value)}
+                placeholder="Search district..."
                 className="rounded-lg border border-jm-border bg-jm-elevated px-2.5 py-1 text-xs"
-              >
-                <option value="ALL">All 36 States &amp; UTs (Sample 60)</option>
-                {INDIA_STATES_AND_UTS.map((s) => (
-                  <option key={s.code} value={s.code}>
-                    {s.name} ({s.districts.length} districts)
-                  </option>
-                ))}
-              </select>
-            )}
+              />
+              {user.jurisdictionLevel === 'NATIONAL' && (
+                <select
+                  value={stateFilter}
+                  onChange={(e) => setStateFilter(e.target.value)}
+                  className="rounded-lg border border-jm-border bg-jm-elevated px-2.5 py-1 text-xs"
+                >
+                  <option value="ALL">All 36 States &amp; UTs</option>
+                  {INDIA_STATES_AND_UTS.map((s) => (
+                    <option key={s.code} value={s.code}>
+                      {s.name} ({s.districts.length})
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
           </div>
           <div className="grid gap-2 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
-            {visibleDistricts.map((d) => (
-              <div
-                key={d.districtCode}
-                className="rounded-lg border border-jm-border bg-jm-elevated px-3 py-2 text-xs"
-              >
-                <div className="font-semibold">{d.districtName}</div>
-                <div className="font-mono text-[10px] text-jm-muted">
-                  {d.stateName} · Login: HOSP-{d.districtCode}
-                </div>
-              </div>
-            ))}
+            {visibleDistricts.map((d) => {
+              const distIncidentCount = incidents.filter((i) => i.district_code === d.districtCode).length;
+              const isSelected = selectedDistrictDetail?.districtCode === d.districtCode;
+              return (
+                <button
+                  key={d.districtCode}
+                  type="button"
+                  onClick={() => void inspectDistrict(d.districtCode, d.districtName, d.stateName)}
+                  className={`rounded-lg border px-3 py-2 text-left text-xs transition hover:border-jm-brand ${
+                    isSelected
+                      ? 'border-jm-brand bg-jm-brand/10'
+                      : 'border-jm-border bg-jm-elevated'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="font-semibold">{d.districtName}</span>
+                    {distIncidentCount > 0 && (
+                      <span className="rounded bg-red-500/20 px-1.5 py-0.5 font-mono text-[10px] font-bold text-red-500">
+                        {distIncidentCount} active
+                      </span>
+                    )}
+                  </div>
+                  <div className="font-mono text-[10px] text-jm-muted">
+                    {d.stateName} · HOSP-{d.districtCode}
+                  </div>
+                </button>
+              );
+            })}
           </div>
         </section>
       )}

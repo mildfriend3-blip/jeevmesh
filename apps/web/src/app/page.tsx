@@ -9,36 +9,45 @@ import {
   BarChart3,
   Building2,
   Cpu,
+  HeartPulse,
   Lock,
+  Mic,
   PhoneCall,
   Radio,
   ShieldAlert,
   ShieldCheck,
   Stethoscope,
+  UserCheck,
 } from 'lucide-react';
 import {
   INDIA_STATES_AND_UTS,
   getAllDistrictEntries,
 } from '@jeevmesh/shared';
-import { apiRequest, DEMO_ACCOUNTS, type AuthUser } from '@/lib/api';
+import { apiRequest, type AuthUser } from '@/lib/api';
 import { useAppContext } from '@/components/ThemeAndSessionContext';
 
-type LoginTab = 'CITIZEN_OTP' | 'DOCTOR' | 'HIERARCHY_PORTAL' | 'EMAIL';
+type LoginTab =
+  | 'CITIZEN_OTP'
+  | 'DOCTOR'
+  | 'HEALTH_WORKER'
+  | 'AMBULANCE'
+  | 'FACILITY_HOSPITAL'
+  | 'MINISTRY';
 
 const PORTALS = [
   {
     href: '/citizen',
-    title: 'Citizen Sentinel',
+    title: 'Citizen Sentinel & Women Safety',
     role: 'CITIZEN (Aadhaar / ABHA)',
-    desc: 'Internet + Offline SOS with ERSS-112 dispatch, Aadhaar/ABHA OTP identity, encrypted medical card, and contacts.',
+    desc: 'Real-time GPS + 112 SOS, 30s heartbeat self-check monitoring, "Durga Maa Bachav" (3x) voice distress trigger, and offline encrypted vault.',
     icon: ShieldAlert,
     accent: 'text-red-500',
   },
   {
     href: '/responder',
-    title: 'Responder, Doctor & Ambulance Mesh',
+    title: 'Doctor, Health Worker & 112 Ambulance Mesh',
     role: 'DOCTOR / HEALTH_WORKER / AMBULANCE / PHC',
-    desc: 'District-scoped triage for NMC-verified doctors, first-aid health workers, 112 ambulance operators, and health centres.',
+    desc: 'District-scoped triage for NMC-verified doctors, trained ASHA/first-aid personnel, 112 ambulance units, and PHCs.',
     icon: Radio,
     accent: 'text-teal-500',
   },
@@ -46,7 +55,7 @@ const PORTALS = [
     href: '/command',
     title: 'District Hospital & Ministry Command',
     role: 'DISTRICT_HOSPITAL / STATE / CENTRAL',
-    desc: 'Strict hierarchical command: District Hospital -> State/UT Ministry (36) -> Central Ministry (All ~785+ Districts).',
+    desc: 'Interactive OpenStreetMap/PostGIS GPS map, clickable 791 districts, State/UT Ministry view, and Central Ministry national command.',
     icon: ShieldCheck,
     accent: 'text-sky-500',
   },
@@ -70,7 +79,7 @@ const PORTALS = [
 
 export default function HomePage() {
   const router = useRouter();
-  const { user, setSession } = useAppContext();
+  const { user, setSession, logout } = useAppContext();
 
   const allDistricts = useMemo(() => getAllDistrictEntries(), []);
   const [tab, setTab] = useState<LoginTab>('CITIZEN_OTP');
@@ -79,8 +88,8 @@ export default function HomePage() {
 
   // Citizen Aadhaar / ABHA OTP state
   const [idType, setIdType] = useState<'AADHAAR' | 'ABHA'>('AADHAAR');
-  const [identifier, setIdentifier] = useState('412398765432');
-  const [citizenName, setCitizenName] = useState('Aarav Sharma');
+  const [identifier, setIdentifier] = useState('');
+  const [citizenName, setCitizenName] = useState('');
   const [selectedState, setSelectedState] = useState('JH');
   const [selectedDistrict, setSelectedDistrict] = useState('JH-RANCHI');
   const [otpChallengeId, setOtpChallengeId] = useState<string | null>(null);
@@ -88,46 +97,36 @@ export default function HomePage() {
   const [otpCode, setOtpCode] = useState('');
 
   // Doctor NMC License state
-  const [licenseId, setLicenseId] = useState('NMC-JH-2026-1042');
-  const [docPassword, setDocPassword] = useState('JeevMeshDemo!2026');
+  const [licenseId, setLicenseId] = useState('');
+  const [docPassword, setDocPassword] = useState('');
 
-  // Specialized Role / Hospital / Ministry state
-  const [portalRole, setPortalRole] = useState<
-    | 'HEALTH_WORKER'
-    | 'AMBULANCE_OPERATOR'
-    | 'HEALTH_CENTRE'
-    | 'DISTRICT_HOSPITAL'
-    | 'STATE_MINISTRY'
-    | 'CENTRAL_MINISTRY'
-  >('DISTRICT_HOSPITAL');
+  // Role-specific Portal state
   const [portalState, setPortalState] = useState('JH');
   const [portalDistrict, setPortalDistrict] = useState('JH-RANCHI');
-  const [credentialId, setCredentialId] = useState('HOSP-JH-RANCHI');
-  const [portalPassword, setPortalPassword] = useState('JeevMeshDemo!2026');
-
-  // Email Login/Register state
-  const [emailMode, setEmailMode] = useState<'login' | 'register'>('login');
-  const [email, setEmail] = useState('citizen@demo.jeevmesh.local');
-  const [password, setPassword] = useState('JeevMeshDemo!2026');
-  const [fullName, setFullName] = useState('');
+  const [facilityRole, setFacilityRole] = useState<'DISTRICT_HOSPITAL' | 'HEALTH_CENTRE'>('DISTRICT_HOSPITAL');
+  const [ministryRole, setMinistryRole] = useState<'STATE_MINISTRY' | 'CENTRAL_MINISTRY'>('STATE_MINISTRY');
+  const [credentialId, setCredentialId] = useState('');
+  const [portalPassword, setPortalPassword] = useState('');
 
   const citizenDistricts = useMemo(
     () => allDistricts.filter((d) => d.stateCode === selectedState),
     [allDistricts, selectedState]
   );
-
   const portalDistricts = useMemo(
     () => allDistricts.filter((d) => d.stateCode === portalState),
     [allDistricts, portalState]
   );
 
-  function syncSuggestedCredential(nextRole: typeof portalRole, stCode: string, distCode: string) {
-    if (nextRole === 'CENTRAL_MINISTRY') setCredentialId('MOHFW-CENTRAL-IN');
-    else if (nextRole === 'STATE_MINISTRY') setCredentialId(`STATE-${stCode}`);
-    else if (nextRole === 'DISTRICT_HOSPITAL') setCredentialId(`HOSP-${distCode}`);
-    else if (nextRole === 'HEALTH_CENTRE') setCredentialId(`PHC-${distCode}`);
-    else if (nextRole === 'AMBULANCE_OPERATOR') setCredentialId(`AMB-${distCode}`);
-    else setCredentialId(`HW-${distCode}`);
+  function selectTab(next: LoginTab) {
+    setTab(next);
+    setError(null);
+    if (next === 'HEALTH_WORKER') setCredentialId(`HW-${portalDistrict}`);
+    else if (next === 'AMBULANCE') setCredentialId(`AMB-${portalDistrict}`);
+    else if (next === 'FACILITY_HOSPITAL') {
+      setCredentialId(`${facilityRole === 'DISTRICT_HOSPITAL' ? 'HOSP' : 'PHC'}-${portalDistrict}`);
+    } else if (next === 'MINISTRY') {
+      setCredentialId(ministryRole === 'CENTRAL_MINISTRY' ? 'MOHFW-CENTRAL-IN' : `STATE-${portalState}`);
+    }
   }
 
   async function handleRequestOtp(e: React.FormEvent) {
@@ -135,22 +134,21 @@ export default function HomePage() {
     setError(null);
     setLoading(true);
     try {
-      const res = await apiRequest<{
-        challengeId: string;
-        sandboxOtpHint?: string;
-      }>('/api/v1/auth/citizen/otp/request', {
-        method: 'POST',
-        body: {
-          idType,
-          identifier,
-          stateCode: selectedState,
-          districtCode: selectedDistrict,
-          fullName: citizenName,
-        },
-      });
+      const res = await apiRequest<{ challengeId: string; sandboxOtpHint?: string }>(
+        '/api/v1/auth/citizen/otp/request',
+        {
+          method: 'POST',
+          body: {
+            idType,
+            identifier,
+            stateCode: selectedState,
+            districtCode: selectedDistrict,
+            fullName: citizenName || undefined,
+          },
+        }
+      );
       setOtpChallengeId(res.challengeId);
       setSandboxOtpHint(res.sandboxOtpHint ?? null);
-      if (res.sandboxOtpHint) setOtpCode(res.sandboxOtpHint);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'OTP request failed');
     } finally {
@@ -189,13 +187,23 @@ export default function HomePage() {
       setSession(res.user, res.accessToken);
       router.push('/responder');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Doctor verification failed');
+      setError(err instanceof Error ? err.message : 'Doctor license verification failed');
     } finally {
       setLoading(false);
     }
   }
 
-  async function handlePortalLogin(e: React.FormEvent) {
+  async function handleSpecializedLogin(
+    e: React.FormEvent,
+    role:
+      | 'HEALTH_WORKER'
+      | 'AMBULANCE_OPERATOR'
+      | 'HEALTH_CENTRE'
+      | 'DISTRICT_HOSPITAL'
+      | 'STATE_MINISTRY'
+      | 'CENTRAL_MINISTRY',
+    redirectHref: string
+  ) {
     e.preventDefault();
     setError(null);
     setLoading(true);
@@ -204,66 +212,13 @@ export default function HomePage() {
         '/api/v1/auth/portal/login',
         {
           method: 'POST',
-          body: { role: portalRole, credentialId, password: portalPassword },
+          body: { role, credentialId, password: portalPassword },
         }
       );
       setSession(res.user, res.accessToken);
-      if (
-        portalRole === 'DISTRICT_HOSPITAL' ||
-        portalRole === 'STATE_MINISTRY' ||
-        portalRole === 'CENTRAL_MINISTRY'
-      ) {
-        router.push('/command');
-      } else {
-        router.push('/responder');
-      }
+      router.push(redirectHref);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Portal authentication failed');
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  async function handleEmailSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    setError(null);
-    setLoading(true);
-    try {
-      if (emailMode === 'login') {
-        const res = await apiRequest<{ user: AuthUser; accessToken: string }>(
-          '/api/v1/auth/login',
-          { method: 'POST', body: { email, password } }
-        );
-        setSession(res.user, res.accessToken);
-      } else {
-        const res = await apiRequest<{ user: AuthUser; accessToken: string }>(
-          '/api/v1/auth/register',
-          { method: 'POST', body: { email, password, fullName, role: 'CITIZEN' } }
-        );
-        setSession(res.user, res.accessToken);
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Authentication failed');
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  async function quickDemoSignIn(demoEmail: string, targetHref: string) {
-    setError(null);
-    setLoading(true);
-    try {
-      const res = await apiRequest<{ user: AuthUser; accessToken: string }>(
-        '/api/v1/auth/login',
-        {
-          method: 'POST',
-          body: { email: demoEmail, password: 'JeevMeshDemo!2026' },
-        }
-      );
-      setSession(res.user, res.accessToken);
-      router.push(targetHref);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not sign into demo account');
+      setError(err instanceof Error ? err.message : 'Portal sign in failed');
     } finally {
       setLoading(false);
     }
@@ -276,55 +231,72 @@ export default function HomePage() {
           <div className="flex flex-wrap items-center gap-2">
             <span className="inline-flex items-center gap-1.5 rounded-full border border-jm-brand/30 bg-jm-brand/10 px-3 py-1 text-xs font-semibold text-jm-brand">
               <Activity className="h-3.5 w-3.5" />
-              Online + Offline Hybrid Grid
+              PostGIS &amp; Live GPS Emergency Grid
             </span>
             <span className="inline-flex items-center gap-1.5 rounded-full border border-red-500/30 bg-red-500/10 px-3 py-1 text-xs font-semibold text-red-500">
               <PhoneCall className="h-3.5 w-3.5" />
-              ERSS-112 SOS Connected
+              ERSS-112 Connected
             </span>
           </div>
+
           <h1 className="text-3xl font-bold tracking-tight sm:text-4xl">
             Local Response. Connected Care. Even Offline.
           </h1>
           <p className="text-sm leading-relaxed text-jm-muted">
-            Works seamlessly online with ERSS-112 dispatch and falls back automatically to encrypted local
-            storage, BLE mesh forwarding, and compact 160-char SMS when networks fail. Enforces strict
-            jurisdictional isolation across <strong>28 States, 8 Union Territories, and {allDistricts.length} Districts</strong>.
+            Designed for rapid real-world emergencies: automatic <strong>30-second heartbeat monitoring</strong>{' '}
+            with user self-check cancellation, <strong>Women&apos;s Safety Voice Trigger (&ldquo;Durga Maa Bachav&rdquo; 3&times;)</strong>,
+            and strict role-isolated portals across <strong>28 States, 8 Union Territories, and {allDistricts.length} Districts</strong>.
           </p>
 
           <div className="grid gap-3 pt-1 sm:grid-cols-3">
             <div className="rounded-xl border border-jm-border bg-jm-elevated p-3">
-              <div className="text-xs font-semibold text-jm-brand">District Hospital Scope</div>
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-rose-500">
+                <HeartPulse className="h-3.5 w-3.5" /> 30s Pulse Self-Check
+              </div>
               <div className="mt-1 text-xs text-jm-muted">
-                Sees records strictly for its own District &amp; State only.
+                Alerts you first; stays silent if you confirm you&apos;re okay. Escalates if unresponsive.
               </div>
             </div>
             <div className="rounded-xl border border-jm-border bg-jm-elevated p-3">
-              <div className="text-xs font-semibold text-jm-brand">State/UT Ministry Scope</div>
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-purple-400">
+                <Mic className="h-3.5 w-3.5" /> Durga Maa Bachav (3&times;)
+              </div>
               <div className="mt-1 text-xs text-jm-muted">
-                Sees all districts inside its respective State/UT (36 logins).
+                Hands-free women&apos;s safety voice trigger dispatches SOS + live GPS immediately.
               </div>
             </div>
             <div className="rounded-xl border border-jm-border bg-jm-elevated p-3">
-              <div className="text-xs font-semibold text-jm-brand">Central Ministry Scope</div>
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-jm-brand">
+                <Building2 className="h-3.5 w-3.5" /> Strict Geo Isolation
+              </div>
               <div className="mt-1 text-xs text-jm-muted">
-                National visibility across all 36 States/UTs &amp; {allDistricts.length} Districts.
+                District Hospital &rarr; State/UT Ministry &rarr; Central Ministry clearance.
               </div>
             </div>
           </div>
         </div>
 
+        {/* Dedicated Role-Specific Login Console (No Quick-Demo Clutter) */}
         <div className="rounded-xl border border-jm-border bg-jm-elevated p-5 lg:col-span-6">
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div className="mb-3 flex items-center justify-between">
             <div className="flex items-center gap-2 text-sm font-bold">
               <Lock className="h-4 w-4 text-jm-brand" />
-              {user ? 'Active Session' : 'Role-Verified Portal Authentication'}
+              {user ? 'Signed In Session' : 'Sign In by Role'}
             </div>
+            {user && (
+              <button
+                type="button"
+                onClick={logout}
+                className="text-xs font-semibold text-red-500 hover:underline"
+              >
+                Switch Account / Sign Out
+              </button>
+            )}
           </div>
 
           {user ? (
             <div className="space-y-3 text-sm">
-              <div className="rounded-lg border border-jm-border bg-jm-surface p-3.5">
+              <div className="rounded-lg border border-jm-border bg-jm-surface p-4">
                 <div className="font-bold">{user.fullName}</div>
                 <div className="text-xs text-jm-muted">{user.email}</div>
                 {user.facilityName && (
@@ -347,45 +319,78 @@ export default function HomePage() {
                   )}
                 </div>
               </div>
-              <p className="text-xs text-jm-muted">
-                Open a portal below or switch accounts using the Development Demo switcher.
-              </p>
+              <div className="flex flex-wrap gap-2">
+                <Link
+                  href="/citizen"
+                  className="rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white"
+                >
+                  Open Citizen Sentinel &amp; SOS
+                </Link>
+                {user.role !== 'CITIZEN' && (
+                  <Link
+                    href={
+                      ['DISTRICT_HOSPITAL', 'STATE_MINISTRY', 'CENTRAL_MINISTRY', 'COMMANDER'].includes(
+                        user.role
+                      )
+                        ? '/command'
+                        : '/responder'
+                    }
+                    className="rounded-lg bg-jm-brand px-3 py-1.5 text-xs font-semibold text-white"
+                  >
+                    Open Authorized Operations Portal
+                  </Link>
+                )}
+              </div>
             </div>
           ) : (
             <>
-              <div className="mb-3 flex flex-wrap gap-1 rounded-lg border border-jm-border bg-jm-surface p-1 text-[11px] font-semibold">
+              <div className="mb-3 grid grid-cols-2 gap-1 rounded-lg border border-jm-border bg-jm-surface p-1 text-[11px] font-semibold sm:grid-cols-3">
                 <button
                   type="button"
-                  onClick={() => setTab('CITIZEN_OTP')}
-                  className={`rounded-md px-2.5 py-1.5 ${tab === 'CITIZEN_OTP' ? 'bg-jm-brand text-white' : 'text-jm-muted'}`}
+                  onClick={() => selectTab('CITIZEN_OTP')}
+                  className={`rounded-md px-2 py-1.5 ${tab === 'CITIZEN_OTP' ? 'bg-jm-brand text-white' : 'text-jm-muted hover:text-jm-text'}`}
                 >
-                  Citizen (Aadhaar/ABHA OTP)
+                  Citizen (Aadhaar/ABHA)
                 </button>
                 <button
                   type="button"
-                  onClick={() => setTab('DOCTOR')}
-                  className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1.5 ${tab === 'DOCTOR' ? 'bg-jm-brand text-white' : 'text-jm-muted'}`}
+                  onClick={() => selectTab('DOCTOR')}
+                  className={`inline-flex items-center justify-center gap-1 rounded-md px-2 py-1.5 ${tab === 'DOCTOR' ? 'bg-jm-brand text-white' : 'text-jm-muted hover:text-jm-text'}`}
                 >
-                  <Stethoscope className="h-3 w-3" /> Doctor (NMC ID)
+                  <Stethoscope className="h-3 w-3" /> Doctor (NMC)
                 </button>
                 <button
                   type="button"
-                  onClick={() => setTab('HIERARCHY_PORTAL')}
-                  className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1.5 ${tab === 'HIERARCHY_PORTAL' ? 'bg-jm-brand text-white' : 'text-jm-muted'}`}
+                  onClick={() => selectTab('HEALTH_WORKER')}
+                  className={`inline-flex items-center justify-center gap-1 rounded-md px-2 py-1.5 ${tab === 'HEALTH_WORKER' ? 'bg-jm-brand text-white' : 'text-jm-muted hover:text-jm-text'}`}
                 >
-                  <Building2 className="h-3 w-3" /> Ambulance / Hospital / Ministry
+                  <UserCheck className="h-3 w-3" /> Health Worker
                 </button>
                 <button
                   type="button"
-                  onClick={() => setTab('EMAIL')}
-                  className={`rounded-md px-2.5 py-1.5 ${tab === 'EMAIL' ? 'bg-jm-brand text-white' : 'text-jm-muted'}`}
+                  onClick={() => selectTab('AMBULANCE')}
+                  className={`rounded-md px-2 py-1.5 ${tab === 'AMBULANCE' ? 'bg-jm-brand text-white' : 'text-jm-muted hover:text-jm-text'}`}
                 >
-                  Email
+                  112 Ambulance
+                </button>
+                <button
+                  type="button"
+                  onClick={() => selectTab('FACILITY_HOSPITAL')}
+                  className={`rounded-md px-2 py-1.5 ${tab === 'FACILITY_HOSPITAL' ? 'bg-jm-brand text-white' : 'text-jm-muted hover:text-jm-text'}`}
+                >
+                  PHC / District Hosp
+                </button>
+                <button
+                  type="button"
+                  onClick={() => selectTab('MINISTRY')}
+                  className={`rounded-md px-2 py-1.5 ${tab === 'MINISTRY' ? 'bg-jm-brand text-white' : 'text-jm-muted hover:text-jm-text'}`}
+                >
+                  State / Central Ministry
                 </button>
               </div>
 
               {tab === 'CITIZEN_OTP' && (
-                <div className="space-y-3">
+                <div className="space-y-2.5">
                   {!otpChallengeId ? (
                     <form onSubmit={handleRequestOtp} className="space-y-2.5">
                       <div className="grid gap-2 sm:grid-cols-2">
@@ -401,7 +406,7 @@ export default function HomePage() {
                           required
                           value={citizenName}
                           onChange={(e) => setCitizenName(e.target.value)}
-                          placeholder="Full Name"
+                          placeholder="Your Full Name"
                           className="rounded-lg border border-jm-border bg-jm-surface px-3 py-1.5 text-xs"
                         />
                       </div>
@@ -409,8 +414,12 @@ export default function HomePage() {
                         required
                         value={identifier}
                         onChange={(e) => setIdentifier(e.target.value)}
-                        placeholder={idType === 'AADHAAR' ? '12-digit Aadhaar (e.g. 412398765432)' : '14-digit ABHA ID'}
-                        className="w-full rounded-lg border border-jm-border bg-jm-surface px-3 py-1.5 font-mono text-xs"
+                        placeholder={
+                          idType === 'AADHAAR'
+                            ? 'Enter 12-digit Aadhaar (e.g. 412398765432)'
+                            : 'Enter 14-digit ABHA ID'
+                        }
+                        className="w-full rounded-lg border border-jm-border bg-jm-surface px-3 py-2 font-mono text-xs"
                       />
                       <div className="grid gap-2 sm:grid-cols-2">
                         <select
@@ -444,16 +453,16 @@ export default function HomePage() {
                       <button
                         type="submit"
                         disabled={loading}
-                        className="w-full rounded-lg bg-jm-brand py-2 text-xs font-semibold text-white"
+                        className="w-full rounded-lg bg-jm-brand py-2 text-xs font-semibold text-white hover:opacity-90"
                       >
-                        Request Aadhaar / ABHA OTP (Sandbox)
+                        Request Aadhaar / ABHA OTP
                       </button>
                     </form>
                   ) : (
                     <form onSubmit={handleVerifyOtp} className="space-y-2.5">
                       {sandboxOtpHint && (
                         <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs">
-                          <strong>Sandbox OTP Hint:</strong>{' '}
+                          <strong>Sandbox Verification OTP:</strong>{' '}
                           <span className="font-mono font-bold">{sandboxOtpHint}</span>
                         </div>
                       )}
@@ -470,7 +479,7 @@ export default function HomePage() {
                           disabled={loading}
                           className="flex-1 rounded-lg bg-jm-brand py-2 text-xs font-semibold text-white"
                         >
-                          Verify OTP &amp; Open Sentinel
+                          Verify OTP &amp; Continue
                         </button>
                         <button
                           type="button"
@@ -488,16 +497,14 @@ export default function HomePage() {
               {tab === 'DOCTOR' && (
                 <form onSubmit={handleDoctorLogin} className="space-y-2.5">
                   <div className="text-[11px] text-jm-muted">
-                    Verified against the Government Medical License Registry (e.g.{' '}
-                    <span className="font-mono">NMC-JH-2026-1042</span>,{' '}
-                    <span className="font-mono">NMC-MH-2026-2201</span>,{' '}
-                    <span className="font-mono">SMC-DL-2026-3310</span>).
+                    Verified against the Government Medical Council Registry (e.g.{' '}
+                    <span className="font-mono">NMC-JH-2026-1042</span>).
                   </div>
                   <input
                     required
                     value={licenseId}
                     onChange={(e) => setLicenseId(e.target.value)}
-                    placeholder="Government Doctor License / NMC Registration ID"
+                    placeholder="Doctor Government License / NMC ID"
                     className="w-full rounded-lg border border-jm-border bg-jm-surface px-3 py-2 font-mono text-xs"
                   />
                   <input
@@ -518,70 +525,95 @@ export default function HomePage() {
                 </form>
               )}
 
-              {tab === 'HIERARCHY_PORTAL' && (
-                <form onSubmit={handlePortalLogin} className="space-y-2.5">
-                  <select
-                    value={portalRole}
-                    onChange={(e) => {
-                      const nextRole = e.target.value as typeof portalRole;
-                      setPortalRole(nextRole);
-                      syncSuggestedCredential(nextRole, portalState, portalDistrict);
-                    }}
-                    className="w-full rounded-lg border border-jm-border bg-jm-surface px-3 py-1.5 text-xs font-semibold"
-                  >
-                    <option value="DISTRICT_HOSPITAL">District Hospital (District-Only Scope)</option>
-                    <option value="STATE_MINISTRY">State / UT Ministry of Health (State-Only Scope)</option>
-                    <option value="CENTRAL_MINISTRY">Central Ministry of Health (All India Scope)</option>
-                    <option value="HEALTH_CENTRE">Primary / Community Health Centre (PHC/CHC)</option>
-                    <option value="AMBULANCE_OPERATOR">112 / 108 Ambulance Operator</option>
-                    <option value="HEALTH_WORKER">Trained Health Worker / First-Aid Responder</option>
-                  </select>
-
-                  {portalRole !== 'CENTRAL_MINISTRY' && (
-                    <div className="grid gap-2 sm:grid-cols-2">
-                      <select
-                        value={portalState}
-                        onChange={(e) => {
-                          const st = e.target.value;
-                          setPortalState(st);
-                          const first = allDistricts.find((d) => d.stateCode === st);
-                          const nextDist = first?.districtCode ?? portalDistrict;
-                          setPortalDistrict(nextDist);
-                          syncSuggestedCredential(portalRole, st, nextDist);
-                        }}
-                        className="rounded-lg border border-jm-border bg-jm-surface px-2.5 py-1.5 text-xs"
-                      >
-                        {INDIA_STATES_AND_UTS.map((s) => (
-                          <option key={s.code} value={s.code}>
-                            {s.name} ({s.code})
-                          </option>
-                        ))}
-                      </select>
-
-                      {portalRole !== 'STATE_MINISTRY' && (
-                        <select
-                          value={portalDistrict}
-                          onChange={(e) => {
-                            setPortalDistrict(e.target.value);
-                            syncSuggestedCredential(portalRole, portalState, e.target.value);
-                          }}
-                          className="rounded-lg border border-jm-border bg-jm-surface px-2.5 py-1.5 text-xs"
-                        >
-                          {portalDistricts.map((d) => (
-                            <option key={d.districtCode} value={d.districtCode}>
-                              {d.districtName}
-                            </option>
-                          ))}
-                        </select>
-                      )}
-                    </div>
+              {(tab === 'HEALTH_WORKER' || tab === 'AMBULANCE' || tab === 'FACILITY_HOSPITAL') && (
+                <form
+                  onSubmit={(e) =>
+                    handleSpecializedLogin(
+                      e,
+                      tab === 'HEALTH_WORKER'
+                        ? 'HEALTH_WORKER'
+                        : tab === 'AMBULANCE'
+                          ? 'AMBULANCE_OPERATOR'
+                          : facilityRole,
+                      tab === 'FACILITY_HOSPITAL' && facilityRole === 'DISTRICT_HOSPITAL'
+                        ? '/command'
+                        : '/responder'
+                    )
+                  }
+                  className="space-y-2.5"
+                >
+                  {tab === 'FACILITY_HOSPITAL' && (
+                    <select
+                      value={facilityRole}
+                      onChange={(e) => {
+                        const r = e.target.value as 'DISTRICT_HOSPITAL' | 'HEALTH_CENTRE';
+                        setFacilityRole(r);
+                        setCredentialId(`${r === 'DISTRICT_HOSPITAL' ? 'HOSP' : 'PHC'}-${portalDistrict}`);
+                      }}
+                      className="w-full rounded-lg border border-jm-border bg-jm-surface px-3 py-1.5 text-xs font-semibold"
+                    >
+                      <option value="DISTRICT_HOSPITAL">District Hospital (District-Only Scope)</option>
+                      <option value="HEALTH_CENTRE">Health Centre — PHC / CHC</option>
+                    </select>
                   )}
+
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    <select
+                      value={portalState}
+                      onChange={(e) => {
+                        const st = e.target.value;
+                        setPortalState(st);
+                        const first = allDistricts.find((d) => d.stateCode === st);
+                        const nextDist = first?.districtCode ?? portalDistrict;
+                        setPortalDistrict(nextDist);
+                        const prefix =
+                          tab === 'HEALTH_WORKER'
+                            ? 'HW'
+                            : tab === 'AMBULANCE'
+                              ? 'AMB'
+                              : facilityRole === 'DISTRICT_HOSPITAL'
+                                ? 'HOSP'
+                                : 'PHC';
+                        setCredentialId(`${prefix}-${nextDist}`);
+                      }}
+                      className="rounded-lg border border-jm-border bg-jm-surface px-2.5 py-1.5 text-xs"
+                    >
+                      {INDIA_STATES_AND_UTS.map((s) => (
+                        <option key={s.code} value={s.code}>
+                          {s.name} ({s.code})
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      value={portalDistrict}
+                      onChange={(e) => {
+                        const dist = e.target.value;
+                        setPortalDistrict(dist);
+                        const prefix =
+                          tab === 'HEALTH_WORKER'
+                            ? 'HW'
+                            : tab === 'AMBULANCE'
+                              ? 'AMB'
+                              : facilityRole === 'DISTRICT_HOSPITAL'
+                                ? 'HOSP'
+                                : 'PHC';
+                        setCredentialId(`${prefix}-${dist}`);
+                      }}
+                      className="rounded-lg border border-jm-border bg-jm-surface px-2.5 py-1.5 text-xs"
+                    >
+                      {portalDistricts.map((d) => (
+                        <option key={d.districtCode} value={d.districtCode}>
+                          {d.districtName}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
 
                   <input
                     required
                     value={credentialId}
                     onChange={(e) => setCredentialId(e.target.value)}
-                    placeholder="Official Credential ID (e.g. HOSP-JH-RANCHI, STATE-MH, MOHFW-CENTRAL-IN)"
+                    placeholder="Official District Credential ID"
                     className="w-full rounded-lg border border-jm-border bg-jm-surface px-3 py-2 font-mono text-xs"
                   />
                   <input
@@ -589,6 +621,7 @@ export default function HomePage() {
                     required
                     value={portalPassword}
                     onChange={(e) => setPortalPassword(e.target.value)}
+                    placeholder="Password"
                     className="w-full rounded-lg border border-jm-border bg-jm-surface px-3 py-2 text-xs"
                   />
                   <button
@@ -596,51 +629,67 @@ export default function HomePage() {
                     disabled={loading}
                     className="w-full rounded-lg bg-jm-brand py-2 text-xs font-semibold text-white"
                   >
-                    Sign In to {portalRole.replace(/_/g, ' ')}
+                    Sign In
                   </button>
                 </form>
               )}
 
-              {tab === 'EMAIL' && (
-                <form onSubmit={handleEmailSubmit} className="space-y-2.5">
-                  <div className="flex justify-end">
-                    <button
-                      type="button"
-                      onClick={() => setEmailMode(emailMode === 'login' ? 'register' : 'login')}
-                      className="text-xs font-semibold text-jm-brand hover:underline"
+              {tab === 'MINISTRY' && (
+                <form
+                  onSubmit={(e) => handleSpecializedLogin(e, ministryRole, '/command')}
+                  className="space-y-2.5"
+                >
+                  <select
+                    value={ministryRole}
+                    onChange={(e) => {
+                      const r = e.target.value as 'STATE_MINISTRY' | 'CENTRAL_MINISTRY';
+                      setMinistryRole(r);
+                      setCredentialId(r === 'CENTRAL_MINISTRY' ? 'MOHFW-CENTRAL-IN' : `STATE-${portalState}`);
+                    }}
+                    className="w-full rounded-lg border border-jm-border bg-jm-surface px-3 py-1.5 text-xs font-semibold"
+                  >
+                    <option value="STATE_MINISTRY">State / UT Ministry of Health (State-Only Scope)</option>
+                    <option value="CENTRAL_MINISTRY">Central Ministry of Health (All-India Scope)</option>
+                  </select>
+
+                  {ministryRole === 'STATE_MINISTRY' && (
+                    <select
+                      value={portalState}
+                      onChange={(e) => {
+                        setPortalState(e.target.value);
+                        setCredentialId(`STATE-${e.target.value}`);
+                      }}
+                      className="w-full rounded-lg border border-jm-border bg-jm-surface px-2.5 py-1.5 text-xs"
                     >
-                      {emailMode === 'login' ? 'Register Citizen Account' : 'Back to Sign In'}
-                    </button>
-                  </div>
-                  {emailMode === 'register' && (
-                    <input
-                      required
-                      value={fullName}
-                      onChange={(e) => setFullName(e.target.value)}
-                      placeholder="Full Name"
-                      className="w-full rounded-lg border border-jm-border bg-jm-surface px-3 py-1.5 text-xs"
-                    />
+                      {INDIA_STATES_AND_UTS.map((s) => (
+                        <option key={s.code} value={s.code}>
+                          {s.name} ({s.code})
+                        </option>
+                      ))}
+                    </select>
                   )}
+
                   <input
-                    type="email"
                     required
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    className="w-full rounded-lg border border-jm-border bg-jm-surface px-3 py-1.5 text-xs"
+                    value={credentialId}
+                    onChange={(e) => setCredentialId(e.target.value)}
+                    placeholder="Ministry Credential ID (e.g. STATE-JH or MOHFW-CENTRAL-IN)"
+                    className="w-full rounded-lg border border-jm-border bg-jm-surface px-3 py-2 font-mono text-xs"
                   />
                   <input
                     type="password"
                     required
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    className="w-full rounded-lg border border-jm-border bg-jm-surface px-3 py-1.5 text-xs"
+                    value={portalPassword}
+                    onChange={(e) => setPortalPassword(e.target.value)}
+                    placeholder="Password"
+                    className="w-full rounded-lg border border-jm-border bg-jm-surface px-3 py-2 text-xs"
                   />
                   <button
                     type="submit"
                     disabled={loading}
                     className="w-full rounded-lg bg-jm-brand py-2 text-xs font-semibold text-white"
                   >
-                    {emailMode === 'login' ? 'Sign In' : 'Register Citizen'}
+                    Sign In to {ministryRole === 'CENTRAL_MINISTRY' ? 'Central Ministry' : 'State Ministry'}
                   </button>
                 </form>
               )}
@@ -651,27 +700,6 @@ export default function HomePage() {
                 </div>
               )}
             </>
-          )}
-
-          {process.env.NEXT_PUBLIC_SHOW_DEMO_BANNER !== 'false' && (
-            <div className="mt-4 border-t border-jm-border pt-3">
-              <div className="mb-2 text-[11px] font-bold uppercase tracking-wider text-purple-500">
-                Development Demo Quick-Switch (All Roles)
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {DEMO_ACCOUNTS.map((acc) => (
-                  <button
-                    key={acc.label}
-                    type="button"
-                    disabled={loading}
-                    onClick={() => void quickDemoSignIn(acc.email, acc.portalHref)}
-                    className="rounded-md border border-jm-border bg-jm-surface px-2 py-1 text-[11px] font-medium hover:border-jm-brand hover:text-jm-brand"
-                  >
-                    {acc.label}
-                  </button>
-                ))}
-              </div>
-            </div>
           )}
         </div>
       </section>

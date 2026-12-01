@@ -706,6 +706,69 @@ export default {
         });
       }
 
+      if (path.startsWith('/api/v1/geo/district/') && path.endsWith('/summary') && req.method === 'GET') {
+        const u = await requireCap('responder:incidents:read');
+        if (u instanceof Response) return u;
+        const parts = path.split('/');
+        const districtCode = decodeURIComponent(parts[5] ?? '');
+        const targetState = districtCode.split('-')[0] ?? '';
+        if (
+          !canAccessRecordJurisdiction(
+            { role: u.role, userId: u.sub, stateCode: u.stateCode, districtCode: u.districtCode },
+            { stateCode: targetState, districtCode }
+          )
+        ) {
+          return json(req, env, { error: 'JURISDICTION_FORBIDDEN', message: `District ${districtCode} is outside your authorized scope.` }, 403);
+        }
+        const inc = await env.DB.prepare(
+          'SELECT i.*, u.full_name AS citizen_name FROM incidents i JOIN users u ON u.id = i.citizen_id WHERE i.tenant_id = ? AND i.district_code = ? ORDER BY i.created_at DESC LIMIT 100'
+        ).bind(u.tenantId, districtCode).all();
+        const resp = await env.DB.prepare(
+          'SELECT rs.*, u.full_name, u.role FROM responder_status rs JOIN users u ON u.id = rs.user_id WHERE rs.tenant_id = ? AND u.district_code = ?'
+        ).bind(u.tenantId, districtCode).all();
+        const disp = await env.DB.prepare(
+          'SELECT * FROM erss_112_dispatches WHERE district_code = ? ORDER BY dispatched_at DESC LIMIT 50'
+        ).bind(districtCode).all();
+        return json(req, env, { districtCode, incidents: inc.results, responders: resp.results, erss112Dispatches: disp.results });
+      }
+
+      if (path === '/api/v1/geo/nearest-responders' && req.method === 'GET') {
+        const u = await auth();
+        if (u instanceof Response) return u;
+        const lat = Number(url.searchParams.get('lat'));
+        const lon = Number(url.searchParams.get('lon'));
+        if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
+          return json(req, env, { error: 'INVALID_COORDINATES' }, 400);
+        }
+        const rows = await env.DB.prepare(
+          'SELECT rs.*, u.full_name, u.role, u.district_code FROM responder_status rs JOIN users u ON u.id = rs.user_id WHERE rs.tenant_id = ? AND rs.available = 1 AND rs.last_lat IS NOT NULL AND rs.last_lon IS NOT NULL'
+        ).bind(u.tenantId).all<Record<string, unknown>>();
+        const R = 6371;
+        const ranked = rows.results
+          .map((r) => {
+            const la = Number(r.last_lat);
+            const lo = Number(r.last_lon);
+            const dLat = ((la - lat) * Math.PI) / 180;
+            const dLon = ((lo - lon) * Math.PI) / 180;
+            const a = Math.sin(dLat / 2) ** 2 + Math.cos((lat * Math.PI) / 180) * Math.cos((la * Math.PI) / 180) * Math.sin(dLon / 2) ** 2;
+            const distanceKm = Number((R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))).toFixed(2));
+            return { ...r, distanceKm };
+          })
+          .sort((a, b) => a.distanceKm - b.distanceKm)
+          .slice(0, 10);
+        return json(req, env, { origin: { lat, lon }, spatialEngine: 'WGS84-Geodesic', nearest: ranked });
+      }
+
+      if (path === '/api/v1/citizen/vitals-alert' && req.method === 'POST') {
+        const u = await requireCap('citizen:sos:create');
+        if (u instanceof Response) return u;
+        const b = (await req.json()) as { bpm: number; spo2Percent?: number; outcome: string };
+        await env.DB.prepare(
+          'INSERT INTO heart_rate_alerts (id, tenant_id, user_id, bpm, spo2_percent, outcome) VALUES (?, ?, ?, ?, ?, ?)'
+        ).bind(crypto.randomUUID(), u.tenantId, u.sub, b.bpm, b.spo2Percent ?? null, b.outcome).run();
+        return json(req, env, { ok: true, outcome: b.outcome });
+      }
+
       return json(req, env, { error: 'NOT_FOUND', path }, 404);
     } catch (err) {
       return json(req, env, { error: 'INTERNAL_ERROR', message: err instanceof Error ? err.message : 'Server error' }, 500);

@@ -1,0 +1,17 @@
+services:
+  postgis:
+    image: postgis/postgis:16-3.4
+    container_name: jeevmesh-postgis
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: jeevmesh
+      POSTGRES_PASSWORD: jeevmesh_dev_change_me
+      POSTGRES_DB: jeevmesh
+    ports:
+      - "5432:5432"
+    volumes:
+      - jeevmesh_pgdata:/var/lib/postgresql/data
+      - ./apps/api/migrations:/docker-entrypoint-initdb.d:ro
+
+volumes:
+  jeevmesh_pgdata:
