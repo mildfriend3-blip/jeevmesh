@@ -2,6 +2,8 @@ node_modules/
 dist/
 .next/
 out/
+.cloudflare/
+.cf-secrets.tmp.json
 build/
 coverage/
 *.log

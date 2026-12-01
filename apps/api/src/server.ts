@@ -36,6 +36,11 @@ import {
   type AuthTokenPayload,
   type SecurityConfig,
 } from './security.js';
+import {
+  buildFhirEmergencyBundle,
+  dispatchToMinistryGateway,
+  type MinistryIncidentInput,
+} from './ministryConnector.js';
 import { z } from 'zod';
 
 declare module 'fastify' {
@@ -1362,6 +1367,119 @@ export async function buildApp(deps: AppDependencies): Promise<FastifyInstance> 
         bySource: suppressSmallBuckets(bySourceRes.rows),
         byProvenance: byProvenanceRes.rows,
         byState: byStateRes.rows,
+      };
+    }
+  );
+
+  // ==================== MINISTRY OF HEALTH LIVE GATEWAY ====================
+
+  app.get(
+    '/api/v1/ministry/gateway-status',
+    { preHandler: requireCapability('analytics:aggregated:read') },
+    async (req) => {
+      const u = req.authUser!;
+      const geo =
+        getJurisdictionLevel(u.role) === 'NATIONAL'
+          ? { clause: '', params: [] }
+          : buildGeoSqlFilter(u, 'incidents', 2);
+
+      const [countsRes, outboxRes] = await Promise.all([
+        deps.db.query<{
+          live_count: number;
+          demo_count: number;
+        }>(
+          `SELECT
+             SUM(CASE WHEN provenance <> 'SIMULATED_DEMO' THEN 1 ELSE 0 END)::int AS live_count,
+             SUM(CASE WHEN provenance = 'SIMULATED_DEMO' THEN 1 ELSE 0 END)::int AS demo_count
+           FROM incidents WHERE tenant_id = $1 ${geo.clause}`,
+          [u.tenantId, ...geo.params]
+        ),
+        deps.db.query<{ sync_status: string; count: number }>(
+          `SELECT sync_status, COUNT(*)::int AS count
+           FROM ministry_sync_outbox
+           WHERE tenant_id = $1
+           GROUP BY sync_status`,
+          [u.tenantId]
+        ),
+      ]);
+
+      const configured = Boolean(process.env.MOHFW_GATEWAY_URL && process.env.MOHFW_API_KEY);
+      return {
+        gatewayMode: configured ? 'LIVE_GOVERNMENT_API_CONNECTED' : 'LIVE_DATABASE_ONLY_AWAITING_GOV_CREDENTIALS',
+        fhirStandard: 'HL7 FHIR R4 / ABDM NDHM Bundle',
+        jurisdictionScope: getJurisdictionLevel(u.role),
+        stateCode: u.stateCode ?? null,
+        liveRecordsCount: countsRes.rows[0]?.live_count ?? 0,
+        demoRecordsCount: countsRes.rows[0]?.demo_count ?? 0,
+        outboxSummary: outboxRes.rows,
+      };
+    }
+  );
+
+  app.post(
+    '/api/v1/ministry/sync-now',
+    { preHandler: requireCapability('command:incidents:read_all') },
+    async (req) => {
+      const u = req.authUser!;
+      const geo = buildGeoSqlFilter(u, 'i', 2);
+      const liveIncidents = await deps.db.query<MinistryIncidentInput>(
+        `SELECT i.id, i.client_event_id, i.title, i.summary, i.severity, i.source, i.provenance,
+                i.state_code, i.district_code, i.erss112_reference_id, i.created_at
+         FROM incidents i
+         WHERE i.tenant_id = $1 AND i.provenance <> 'SIMULATED_DEMO' ${geo.clause}
+         ORDER BY i.created_at DESC
+         LIMIT 50`,
+        [u.tenantId, ...geo.params]
+      );
+
+      let queuedOrSynced = 0;
+      let lastStatus = 'NO_LIVE_RECORDS';
+
+      for (const inc of liveIncidents.rows) {
+        const bundle = buildFhirEmergencyBundle(inc);
+        const dispatch = await dispatchToMinistryGateway(
+          bundle,
+          process.env.MOHFW_GATEWAY_URL,
+          process.env.MOHFW_API_KEY
+        );
+        lastStatus = dispatch.status;
+        await deps.db.query(
+          `INSERT INTO ministry_sync_outbox (id, tenant_id, incident_id, state_code, district_code, fhir_bundle_json, sync_status, external_ack_id, error_detail, synced_at)
+           VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10)`,
+          [
+            randomUUID(),
+            u.tenantId,
+            inc.id,
+            inc.state_code,
+            inc.district_code,
+            JSON.stringify(bundle),
+            dispatch.status,
+            dispatch.externalAckId ?? null,
+            dispatch.errorDetail ?? null,
+            dispatch.status === 'SYNCED_TO_MINISTRY' ? new Date().toISOString() : null,
+          ]
+        );
+        queuedOrSynced += 1;
+      }
+
+      await recordAudit(
+        u.tenantId,
+        u.sub,
+        u.role,
+        'MINISTRY_SYNC_EXECUTED',
+        'ministry_sync_outbox',
+        u.stateCode ?? 'NATIONAL',
+        { count: queuedOrSynced, status: lastStatus },
+        req.ip
+      );
+
+      return {
+        processedLiveRecords: queuedOrSynced,
+        syncStatus: lastStatus,
+        note:
+          process.env.MOHFW_GATEWAY_URL && process.env.MOHFW_API_KEY
+            ? 'Dispatched FHIR R4 bundles to configured Ministry gateway.'
+            : 'Stored FHIR R4 bundles in live outbox; set MOHFW_GATEWAY_URL & MOHFW_API_KEY for external MoHFW transmission.',
       };
     }
   );

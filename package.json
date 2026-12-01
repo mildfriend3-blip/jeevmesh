@@ -6,6 +6,7 @@
   "workspaces": [
     "packages/*",
     "apps/api",
+    "apps/cf-api",
     "apps/web"
   ],
   "scripts": {

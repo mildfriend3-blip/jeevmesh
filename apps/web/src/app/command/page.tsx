@@ -46,6 +46,13 @@ export default function CommandPortalPage() {
   const { user, token, isEffectivelyOffline, simulateOffline } = useAppContext();
   const [incidents, setIncidents] = useState<CommandIncident[]>([]);
   const [responders, setResponders] = useState<ResponderRow[]>([]);
+  const [gatewayStatus, setGatewayStatus] = useState<{
+    gatewayMode: string;
+    fhirStandard: string;
+    liveRecordsCount: number;
+    demoRecordsCount: number;
+  } | null>(null);
+  const [syncNote, setSyncNote] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [stateFilter, setStateFilter] = useState<string>('ALL');
 
@@ -77,6 +84,17 @@ export default function CommandPortalPage() {
       ]);
       setIncidents(incRes.incidents);
       setResponders(respRes.responders);
+      try {
+        const gw = await apiRequest<{
+          gatewayMode: string;
+          fhirStandard: string;
+          liveRecordsCount: number;
+          demoRecordsCount: number;
+        }>('/api/v1/ministry/gateway-status', { token, simulateOffline });
+        setGatewayStatus(gw);
+      } catch {
+        // Optional for roles without analytics capability
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load command dashboard');
     }
@@ -113,6 +131,21 @@ export default function CommandPortalPage() {
       await loadCommandView();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Reprioritization failed');
+    }
+  }
+
+  async function triggerMinistrySync() {
+    if (!token) return;
+    setSyncNote(null);
+    try {
+      const res = await apiRequest<{ processedLiveRecords: number; syncStatus: string; note: string }>(
+        '/api/v1/ministry/sync-now',
+        { method: 'POST', token, simulateOffline }
+      );
+      setSyncNote(`${res.processedLiveRecords} live record(s) processed (${res.syncStatus}): ${res.note}`);
+      await loadCommandView();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Ministry sync failed');
     }
   }
 
@@ -163,6 +196,29 @@ export default function CommandPortalPage() {
       {error && (
         <div className="rounded-xl border border-red-500/40 bg-red-500/10 p-4 text-xs text-red-500">
           {error}
+        </div>
+      )}
+
+      {gatewayStatus && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-jm-border bg-jm-surface p-4 text-xs">
+          <div className="space-y-1">
+            <div className="font-bold text-jm-brand">
+              Ministry of Health Live Records Bridge · {gatewayStatus.fhirStandard}
+            </div>
+            <div className="text-jm-muted">
+              Mode: <span className="font-mono font-semibold">{gatewayStatus.gatewayMode}</span> · Live
+              Verified Records: <strong>{gatewayStatus.liveRecordsCount}</strong> · Demo Records:{' '}
+              <strong>{gatewayStatus.demoRecordsCount}</strong>
+            </div>
+            {syncNote && <div className="font-medium text-emerald-500">{syncNote}</div>}
+          </div>
+          <button
+            type="button"
+            onClick={() => void triggerMinistrySync()}
+            className="rounded-lg bg-jm-brand px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90"
+          >
+            Sync Live Records to Ministry Outbox
+          </button>
         </div>
       )}
 

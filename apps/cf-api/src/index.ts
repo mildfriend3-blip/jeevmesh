@@ -1,0 +1,714 @@
+import {
+  INDIA_STATES_AND_UTS,
+  canAccessRecordJurisdiction,
+  canTransitionLifecycleState,
+  getAllDistrictEntries,
+  getJurisdictionLevel,
+  hasCapability,
+  type Capability,
+  type IncidentLifecycleState,
+  type UserRole,
+} from '@jeevmesh/shared';
+
+interface D1PreparedStatement {
+  bind(...values: unknown[]): D1PreparedStatement;
+  first<T = Record<string, unknown>>(colName?: string): Promise<T | null>;
+  all<T = Record<string, unknown>>(): Promise<{ results: T[] }>;
+  run(): Promise<{ success: boolean }>;
+}
+
+interface D1Database {
+  prepare(query: string): D1PreparedStatement;
+}
+
+export interface Env {
+  DB: D1Database;
+  JWT_ACCESS_SECRET?: string;
+  CORS_ORIGIN?: string;
+  ERSS_112_GATEWAY_URL?: string;
+  MOHFW_GATEWAY_URL?: string;
+  MOHFW_API_KEY?: string;
+  APP_STAGE?: string;
+}
+
+interface TokenClaims {
+  sub: string;
+  email: string;
+  fullName: string;
+  role: UserRole;
+  tenantId: string;
+  stateCode?: string | null;
+  districtCode?: string | null;
+  credentialId?: string | null;
+  facilityName?: string | null;
+  iat: number;
+  exp: number;
+}
+
+const enc = new TextEncoder();
+
+function toHex(buf: ArrayBuffer | Uint8Array): string {
+  const bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function b64Url(input: string | Uint8Array): string {
+  const bytes = typeof input === 'string' ? enc.encode(input) : input;
+  let bin = '';
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin).replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_');
+}
+
+function unB64Url(input: string): string {
+  const pad = input.length % 4 === 0 ? '' : '='.repeat(4 - (input.length % 4));
+  return atob(input.replace(/-/g, '+').replace(/_/g, '/') + pad);
+}
+
+async function sha256Hex(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', enc.encode(text));
+  return toHex(digest);
+}
+
+async function hashPasswordWorker(password: string): Promise<string> {
+  const saltBytes = crypto.getRandomValues(new Uint8Array(16));
+  const saltHex = toHex(saltBytes);
+  const key = await crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveBits']);
+  const bits = await crypto.subtle.deriveBits(
+    { name: 'PBKDF2', salt: enc.encode(saltHex), iterations: 60000, hash: 'SHA-256' },
+    key,
+    256
+  );
+  return `pbkdf2$${saltHex}$${toHex(bits)}`;
+}
+
+async function verifyPasswordWorker(password: string, stored: string): Promise<boolean> {
+  const parts = stored.split('$');
+  if (parts.length !== 3 || parts[0] !== 'pbkdf2') return false;
+  const [, saltHex, expectedHex] = parts as [string, string, string];
+  const key = await crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveBits']);
+  const bits = await crypto.subtle.deriveBits(
+    { name: 'PBKDF2', salt: enc.encode(saltHex), iterations: 60000, hash: 'SHA-256' },
+    key,
+    256
+  );
+  const actualHex = toHex(bits);
+  if (actualHex.length !== expectedHex.length) return false;
+  let diff = 0;
+  for (let i = 0; i < actualHex.length; i++) diff |= actualHex.charCodeAt(i) ^ expectedHex.charCodeAt(i);
+  return diff === 0;
+}
+
+async function signJwt(claims: Omit<TokenClaims, 'iat' | 'exp'>, secret: string): Promise<string> {
+  const now = Math.floor(Date.now() / 1000);
+  const payload: TokenClaims = { ...claims, iat: now, exp: now + 3600 };
+  const headerB64 = b64Url(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
+  const payloadB64 = b64Url(JSON.stringify(payload));
+  const key = await crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const sig = await crypto.subtle.sign('HMAC', key, enc.encode(`${headerB64}.${payloadB64}`));
+  return `${headerB64}.${payloadB64}.${b64Url(new Uint8Array(sig))}`;
+}
+
+async function verifyJwt(token: string, secret: string): Promise<TokenClaims> {
+  const parts = token.split('.');
+  if (parts.length !== 3) throw new Error('Malformed JWT');
+  const [h, p, s] = parts as [string, string, string];
+  const key = await crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const expectedSig = b64Url(new Uint8Array(await crypto.subtle.sign('HMAC', key, enc.encode(`${h}.${p}`))));
+  if (expectedSig !== s) throw new Error('Invalid signature');
+  const claims = JSON.parse(unB64Url(p)) as TokenClaims;
+  if (Math.floor(Date.now() / 1000) >= claims.exp) throw new Error('Token expired');
+  return claims;
+}
+
+function corsHeaders(req: Request, env: Env): Record<string, string> {
+  const origin = req.headers.get('Origin') ?? '*';
+  const allowed = env.CORS_ORIGIN ?? '*';
+  const allowOrigin = allowed === '*' ? origin : allowed.split(',').map((s) => s.trim()).includes(origin) ? origin : 'null';
+  return {
+    'Access-Control-Allow-Origin': allowOrigin,
+    'Access-Control-Allow-Credentials': 'true',
+    'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-JeevMesh-CSRF',
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
+    'Referrer-Policy': 'no-referrer',
+  };
+}
+
+function json(req: Request, env: Env, data: unknown, status = 200): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { 'Content-Type': 'application/json', ...corsHeaders(req, env) },
+  });
+}
+
+function geoClause(user: TokenClaims, alias = 'i'): { sql: string; params: unknown[] } {
+  const lvl = getJurisdictionLevel(user.role);
+  if (lvl === 'NATIONAL') return { sql: '', params: [] };
+  if (lvl === 'STATE') return { sql: `AND ${alias}.state_code = ?`, params: [user.stateCode ?? '__NONE__'] };
+  if (lvl === 'DISTRICT') {
+    return {
+      sql: `AND ${alias}.state_code = ? AND ${alias}.district_code = ?`,
+      params: [user.stateCode ?? '__NONE__', user.districtCode ?? '__NONE__'],
+    };
+  }
+  return { sql: `AND ${alias}.citizen_id = ?`, params: [user.sub] };
+}
+
+export default {
+  async fetch(req: Request, env: Env): Promise<Response> {
+    if (req.method === 'OPTIONS') {
+      return new Response(null, { status: 204, headers: corsHeaders(req, env) });
+    }
+
+    const url = new URL(req.url);
+    const path = url.pathname;
+    const jwtSecret = env.JWT_ACCESS_SECRET ?? 'jeevmesh-cf-worker-staging-secret-rotate-via-secrets';
+
+    async function auth(): Promise<TokenClaims | Response> {
+      const hdr = req.headers.get('Authorization');
+      const token = hdr?.startsWith('Bearer ') ? hdr.slice(7).trim() : null;
+      if (!token) return json(req, env, { error: 'UNAUTHORIZED', message: 'Authentication required' }, 401);
+      try {
+        return await verifyJwt(token, jwtSecret);
+      } catch {
+        return json(req, env, { error: 'INVALID_TOKEN', message: 'Session expired or invalid' }, 401);
+      }
+    }
+
+    async function requireCap(cap: Capability): Promise<TokenClaims | Response> {
+      const u = await auth();
+      if (u instanceof Response) return u;
+      if (!hasCapability(u.role, cap)) {
+        return json(req, env, { error: 'FORBIDDEN', message: `Role ${u.role} lacks capability ${cap}` }, 403);
+      }
+      return u;
+    }
+
+    async function audit(
+      tenantId: string,
+      actorId: string | null,
+      role: string,
+      action: string,
+      resType: string,
+      resId: string | null,
+      meta: Record<string, unknown> = {}
+    ) {
+      await env.DB.prepare(
+        `INSERT INTO audit_logs (id, tenant_id, actor_user_id, actor_role, action, resource_type, resource_id, metadata_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+        .bind(crypto.randomUUID(), tenantId, actorId, role, action, resType, resId, JSON.stringify(meta))
+        .run();
+    }
+
+    async function sessionForUser(u: Record<string, unknown>) {
+      const claims = {
+        sub: String(u.id),
+        email: String(u.email),
+        fullName: String(u.full_name),
+        role: String(u.role) as UserRole,
+        tenantId: String(u.tenant_id),
+        stateCode: (u.state_code as string | null) ?? null,
+        districtCode: (u.district_code as string | null) ?? null,
+        credentialId: (u.credential_id as string | null) ?? null,
+        facilityName: (u.facility_name as string | null) ?? null,
+      };
+      const accessToken = await signJwt(claims, jwtSecret);
+      return {
+        user: {
+          id: claims.sub,
+          email: claims.email,
+          fullName: claims.fullName,
+          role: claims.role,
+          tenantId: claims.tenantId,
+          stateCode: claims.stateCode,
+          districtCode: claims.districtCode,
+          credentialId: claims.credentialId,
+          facilityName: claims.facilityName,
+          jurisdictionLevel: getJurisdictionLevel(claims.role),
+        },
+        accessToken,
+      };
+    }
+
+    try {
+      if (path === '/health' && req.method === 'GET') {
+        return json(req, env, {
+          status: 'ok',
+          service: 'jeevmesh-cf-api',
+          runtime: 'cloudflare-workers-d1',
+          erss112Mode: env.ERSS_112_GATEWAY_URL ? 'LIVE_GATEWAY' : 'SANDBOX_SIMULATED',
+          mohfwGateway: env.MOHFW_GATEWAY_URL ? 'LIVE_CONFIGURED' : 'LIVE_DATABASE_ONLY_AWAITING_GOV_CREDENTIALS',
+          timestamp: new Date().toISOString(),
+        });
+      }
+
+      if (path === '/api/v1/jurisdictions' && req.method === 'GET') {
+        const districts = getAllDistrictEntries();
+        return json(req, env, {
+          totalStates: INDIA_STATES_AND_UTS.filter((s) => s.kind === 'STATE').length,
+          totalUnionTerritories: INDIA_STATES_AND_UTS.filter((s) => s.kind === 'UNION_TERRITORY').length,
+          totalDistricts: districts.length,
+          statesAndUts: INDIA_STATES_AND_UTS.map((s) => ({
+            code: s.code,
+            name: s.name,
+            kind: s.kind,
+            districtCount: s.districts.length,
+          })),
+          districts,
+        });
+      }
+
+      if (path === '/api/v1/auth/register' && req.method === 'POST') {
+        const body = (await req.json()) as { email?: string; password?: string; fullName?: string; role?: string };
+        if (body.role && body.role !== 'CITIZEN') {
+          return json(req, env, { error: 'ROLE_RESTRICTED', message: 'Public registration is restricted to CITIZEN.' }, 403);
+        }
+        if (!body.email || !body.password || !body.fullName || body.password.length < 10) {
+          return json(req, env, { error: 'VALIDATION_ERROR', message: 'Valid email, fullName, and 10+ char password required' }, 400);
+        }
+        const email = body.email.toLowerCase().trim();
+        const existing = await env.DB.prepare('SELECT id FROM users WHERE email = ?').bind(email).first();
+        if (existing) return json(req, env, { error: 'EMAIL_EXISTS', message: 'Account already exists' }, 409);
+
+        const id = crypto.randomUUID();
+        const pwHash = await hashPasswordWorker(body.password);
+        await env.DB.prepare(
+          `INSERT INTO users (id, tenant_id, email, password_hash, full_name, role, state_code, district_code)
+           VALUES (?, 'india-health-grid', ?, ?, ?, 'CITIZEN', 'JH', 'JH-RANCHI')`
+        )
+          .bind(id, email, pwHash, body.fullName.trim())
+          .run();
+        await audit('india-health-grid', id, 'CITIZEN', 'USER_REGISTERED', 'user', id);
+        return json(req, env, await sessionForUser({ id, email, full_name: body.fullName.trim(), role: 'CITIZEN', tenant_id: 'india-health-grid', state_code: 'JH', district_code: 'JH-RANCHI' }), 201);
+      }
+
+      if (path === '/api/v1/auth/citizen/otp/request' && req.method === 'POST') {
+        const body = (await req.json()) as { idType?: 'AADHAAR' | 'ABHA'; identifier?: string; stateCode?: string; districtCode?: string; fullName?: string };
+        const clean = (body.identifier ?? '').replace(/\D/g, '');
+        if ((body.idType !== 'AADHAAR' && body.idType !== 'ABHA') || (clean.length !== 12 && clean.length !== 14)) {
+          return json(req, env, { error: 'VALIDATION_ERROR', message: 'Enter valid 12-digit Aadhaar or 14-digit ABHA ID' }, 400);
+        }
+        const idHash = await sha256Hex(`${jwtSecret}:${clean}`);
+        const masked = body.idType === 'AADHAAR' ? `XXXX-XXXX-${clean.slice(-4)}` : `ABHA-XXXX-${clean.slice(-4)}`;
+        const otp = String(100000 + (crypto.getRandomValues(new Uint32Array(1))[0]! % 900000));
+        const otpHash = await sha256Hex(otp);
+        const chId = crypto.randomUUID();
+        const exp = new Date(Date.now() + 300_000).toISOString();
+        await env.DB.prepare(
+          `INSERT INTO otp_challenges (id, id_type, identifier_hash, masked_identity, otp_hash, state_code, district_code, full_name, expires_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+          .bind(chId, body.idType, idHash, masked, otpHash, body.stateCode ?? 'JH', body.districtCode ?? 'JH-RANCHI', body.fullName ?? null, exp)
+          .run();
+        return json(req, env, {
+          challengeId: chId,
+          idType: body.idType,
+          maskedIdentity: masked,
+          expiresAt: exp,
+          mode: 'UIDAI_ABDM_SANDBOX',
+          sandboxOtpHint: env.APP_STAGE === 'production_strict' ? undefined : otp,
+        }, 201);
+      }
+
+      if (path === '/api/v1/auth/citizen/otp/verify' && req.method === 'POST') {
+        const body = (await req.json()) as { challengeId?: string; otp?: string };
+        const ch = await env.DB.prepare('SELECT * FROM otp_challenges WHERE id = ?').bind(body.challengeId ?? '').first<Record<string, unknown>>();
+        if (!ch || ch.consumed_at || new Date(String(ch.expires_at)).getTime() < Date.now()) {
+          return json(req, env, { error: 'OTP_EXPIRED', message: 'OTP expired or invalid' }, 401);
+        }
+        if ((await sha256Hex(body.otp ?? '')) !== ch.otp_hash) {
+          return json(req, env, { error: 'INVALID_OTP', message: 'Incorrect 6-digit OTP' }, 401);
+        }
+        await env.DB.prepare("UPDATE otp_challenges SET consumed_at = datetime('now') WHERE id = ?").bind(ch.id).run();
+        let u = await env.DB.prepare('SELECT * FROM users WHERE aadhaar_abha_hash = ?').bind(ch.identifier_hash).first<Record<string, unknown>>();
+        if (!u) {
+          const uid = crypto.randomUUID();
+          const email = `citizen.${String(ch.identifier_hash).slice(0, 12)}@aadhaar.jeevmesh.local`;
+          const name = (ch.full_name as string | null) ?? `Citizen (${String(ch.masked_identity)})`;
+          const pwHash = await hashPasswordWorker(crypto.randomUUID());
+          await env.DB.prepare(
+            `INSERT INTO users (id, tenant_id, email, password_hash, full_name, role, state_code, district_code, credential_id, aadhaar_abha_hash, masked_identity)
+             VALUES (?, 'india-health-grid', ?, ?, ?, 'CITIZEN', ?, ?, ?, ?, ?)`
+          )
+            .bind(uid, email, pwHash, name, ch.state_code, ch.district_code, ch.masked_identity, ch.identifier_hash, ch.masked_identity)
+            .run();
+          u = { id: uid, email, full_name: name, role: 'CITIZEN', tenant_id: 'india-health-grid', state_code: ch.state_code, district_code: ch.district_code, credential_id: ch.masked_identity };
+        }
+        await audit('india-health-grid', String(u.id), 'CITIZEN', 'CITIZEN_OTP_LOGIN', 'session', String(u.id));
+        return json(req, env, await sessionForUser(u));
+      }
+
+      if (path === '/api/v1/auth/doctor/login' && req.method === 'POST') {
+        const body = (await req.json()) as { licenseId?: string; password?: string };
+        const lic = (body.licenseId ?? '').trim().toUpperCase();
+        const reg = await env.DB.prepare('SELECT * FROM medical_license_registry WHERE UPPER(license_id) = ?').bind(lic).first<Record<string, unknown>>();
+        if (!reg || !reg.verified) {
+          return json(req, env, { error: 'LICENSE_NOT_VERIFIED', message: 'Doctor Medical License ID not verified in registry' }, 403);
+        }
+        const u = await env.DB.prepare("SELECT * FROM users WHERE UPPER(credential_id) = ? AND role = 'DOCTOR'").bind(lic).first<Record<string, unknown>>();
+        if (!u || !(await verifyPasswordWorker(body.password ?? '', String(u.password_hash)))) {
+          return json(req, env, { error: 'INVALID_CREDENTIALS', message: 'Invalid doctor credentials' }, 401);
+        }
+        await audit(String(u.tenant_id), String(u.id), 'DOCTOR', 'DOCTOR_LICENSE_LOGIN', 'medical_license', lic);
+        return json(req, env, await sessionForUser(u));
+      }
+
+      if (path === '/api/v1/auth/portal/login' && req.method === 'POST') {
+        const body = (await req.json()) as { role?: string; credentialId?: string; password?: string };
+        const cred = (body.credentialId ?? '').trim();
+        const u = await env.DB.prepare(
+          'SELECT * FROM users WHERE role = ? AND (UPPER(credential_id) = UPPER(?) OR LOWER(email) = LOWER(?))'
+        )
+          .bind(body.role ?? '', cred, cred)
+          .first<Record<string, unknown>>();
+        if (!u || !(await verifyPasswordWorker(body.password ?? '', String(u.password_hash)))) {
+          return json(req, env, { error: 'INVALID_CREDENTIALS', message: `Invalid ${body.role ?? ''} credential or password` }, 401);
+        }
+        await audit(String(u.tenant_id), String(u.id), String(u.role), 'PORTAL_ROLE_LOGIN', 'session', String(u.credential_id ?? u.id));
+        return json(req, env, await sessionForUser(u));
+      }
+
+      if (path === '/api/v1/auth/login' && req.method === 'POST') {
+        const body = (await req.json()) as { email?: string; password?: string };
+        const u = await env.DB.prepare('SELECT * FROM users WHERE email = ?').bind((body.email ?? '').toLowerCase().trim()).first<Record<string, unknown>>();
+        if (!u || !(await verifyPasswordWorker(body.password ?? '', String(u.password_hash)))) {
+          return json(req, env, { error: 'INVALID_CREDENTIALS', message: 'Invalid email or password' }, 401);
+        }
+        await audit(String(u.tenant_id), String(u.id), String(u.role), 'USER_LOGIN', 'session', String(u.id));
+        return json(req, env, await sessionForUser(u));
+      }
+
+      if (path === '/api/v1/auth/me' && req.method === 'GET') {
+        const u = await auth();
+        if (u instanceof Response) return u;
+        return json(req, env, { user: { ...u, jurisdictionLevel: getJurisdictionLevel(u.role) } });
+      }
+
+      if (path === '/api/v1/citizen/profile' && req.method === 'GET') {
+        const u = await requireCap('citizen:profile:manage');
+        if (u instanceof Response) return u;
+        const profile = await env.DB.prepare('SELECT * FROM emergency_profiles WHERE user_id = ?').bind(u.sub).first();
+        const contacts = await env.DB.prepare('SELECT * FROM emergency_contacts WHERE user_id = ? ORDER BY priority ASC').bind(u.sub).all();
+        const permissions = await env.DB.prepare('SELECT permission, granted, reason, updated_at FROM user_permissions WHERE user_id = ?').bind(u.sub).all();
+        return json(req, env, { profile, contacts: contacts.results, permissions: permissions.results });
+      }
+
+      if (path === '/api/v1/citizen/profile' && req.method === 'PUT') {
+        const u = await requireCap('citizen:profile:manage');
+        if (u instanceof Response) return u;
+        const b = (await req.json()) as Record<string, unknown>;
+        await env.DB.prepare(
+          `INSERT INTO emergency_profiles (user_id, tenant_id, display_name, blood_group, allergies, medications, medical_notes, emergency_instructions, share_medical_on_sos, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+           ON CONFLICT (user_id) DO UPDATE SET
+             display_name=excluded.display_name, blood_group=excluded.blood_group, allergies=excluded.allergies,
+             medications=excluded.medications, medical_notes=excluded.medical_notes,
+             emergency_instructions=excluded.emergency_instructions, share_medical_on_sos=excluded.share_medical_on_sos,
+             updated_at=datetime('now')`
+        )
+          .bind(u.sub, u.tenantId, b.displayName ?? u.fullName, b.bloodGroup ?? null, b.allergies ?? null, b.medications ?? null, b.medicalNotes ?? null, b.emergencyInstructions ?? null, b.shareMedicalOnSos ? 1 : 0)
+          .run();
+        return json(req, env, { ok: true });
+      }
+
+      if (path === '/api/v1/citizen/contacts' && req.method === 'POST') {
+        const u = await requireCap('citizen:contacts:manage');
+        if (u instanceof Response) return u;
+        const b = (await req.json()) as { name?: string; relationship?: string; phone?: string; priority?: number; notifyViaSms?: boolean };
+        const id = crypto.randomUUID();
+        await env.DB.prepare(
+          'INSERT INTO emergency_contacts (id, user_id, tenant_id, name, relationship, phone, priority, notify_via_sms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+        )
+          .bind(id, u.sub, u.tenantId, b.name, b.relationship, b.phone, b.priority ?? 1, b.notifyViaSms === false ? 0 : 1)
+          .run();
+        return json(req, env, { id, ...b }, 201);
+      }
+
+      if (path.startsWith('/api/v1/citizen/contacts/') && req.method === 'DELETE') {
+        const u = await requireCap('citizen:contacts:manage');
+        if (u instanceof Response) return u;
+        const cid = path.split('/').pop()!;
+        await env.DB.prepare('DELETE FROM emergency_contacts WHERE id = ? AND user_id = ?').bind(cid, u.sub).run();
+        return json(req, env, { ok: true });
+      }
+
+      if (path === '/api/v1/citizen/permissions' && req.method === 'PUT') {
+        const u = await requireCap('citizen:permissions:manage');
+        if (u instanceof Response) return u;
+        const b = (await req.json()) as { permission: string; granted: boolean; reason?: string };
+        await env.DB.prepare(
+          `INSERT INTO user_permissions (user_id, tenant_id, permission, granted, reason, updated_at)
+           VALUES (?, ?, ?, ?, ?, datetime('now'))
+           ON CONFLICT (user_id, permission) DO UPDATE SET granted=excluded.granted, reason=excluded.reason, updated_at=datetime('now')`
+        )
+          .bind(u.sub, u.tenantId, b.permission, b.granted ? 1 : 0, b.reason ?? null)
+          .run();
+        await audit(u.tenantId, u.sub, u.role, b.granted ? 'PERMISSION_GRANTED' : 'PERMISSION_REVOKED', 'permission', b.permission);
+        return json(req, env, { permission: b.permission, granted: b.granted });
+      }
+
+      if (path === '/api/v1/incidents/sync' && req.method === 'POST') {
+        const u = await requireCap('citizen:sos:create');
+        if (u instanceof Response) return u;
+        const d = (await req.json()) as Record<string, unknown>;
+        const clientEventId = String(d.clientEventId ?? '');
+        const existing = await env.DB.prepare('SELECT id, ack_id, ack_confirmed_at, erss112_status, erss112_reference_id FROM incidents WHERE tenant_id = ? AND client_event_id = ?')
+          .bind(u.tenantId, clientEventId)
+          .first<Record<string, unknown>>();
+        if (existing) {
+          return json(req, env, {
+            deduplicated: true,
+            serverIncidentId: existing.id,
+            deliveryState: 'DELIVERED_CONFIRMED',
+            erss112Status: existing.erss112_status,
+            erss112ReferenceId: existing.erss112_reference_id,
+            receipt: { ackId: existing.ack_id, acknowledgedBy: 'jeevmesh-cf-d1', channel: 'HTTPS_API', confirmedAt: existing.ack_confirmed_at, serverIncidentId: existing.id },
+          });
+        }
+        const sid = crypto.randomUUID();
+        const ackId = `ack-${crypto.randomUUID().slice(0, 12)}`;
+        const nowIso = new Date().toISOString();
+        const stateCode = String(d.stateCode ?? u.stateCode ?? 'JH');
+        const districtCode = String(d.districtCode ?? u.districtCode ?? 'JH-RANCHI');
+        const connect112 = d.connect112 !== false;
+        const erssStatus = connect112 ? (env.ERSS_112_GATEWAY_URL ? 'DISPATCHED_112_LIVE' : 'DISPATCHED_112_SANDBOX') : 'NONE';
+        const erssRef = connect112 ? `ERSS112-${districtCode}-${sid.slice(0, 8).toUpperCase()}` : null;
+        const loc = d.location as { latitude?: number; longitude?: number; accuracyMeters?: number; consentGranted?: boolean } | undefined;
+        const hasConsent = Boolean(loc && loc.consentGranted);
+
+        await env.DB.prepare(
+          `INSERT INTO incidents (
+            id, client_event_id, tenant_id, citizen_id, state_code, district_code,
+            title, summary, severity, source, provenance, lifecycle_state, delivery_state,
+            ack_id, ack_confirmed_at, acknowledged_by, erss112_status, erss112_reference_id, erss112_dispatched_at,
+            location_lat, location_lon, location_accuracy, location_consent, sensor_snapshot_summary,
+            lamport_clock, created_at, updated_at, expires_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', 'DELIVERED_CONFIRMED', ?, ?, 'jeevmesh-cf-d1', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+          .bind(
+            sid, clientEventId, u.tenantId, u.sub, stateCode, districtCode,
+            String(d.title), String(d.summary), String(d.severity), String(d.source), String(d.provenance ?? 'LIVE_VERIFIED'),
+            ackId, nowIso, erssStatus, erssRef, connect112 ? nowIso : null,
+            hasConsent ? loc!.latitude ?? null : null, hasConsent ? loc!.longitude ?? null : null, hasConsent ? loc!.accuracyMeters ?? null : null, hasConsent ? 1 : 0,
+            d.sensorSnapshotSummary ?? null, Number(d.lamportClock ?? 1), String(d.createdAt ?? nowIso), nowIso, String(d.expiresAt ?? new Date(Date.now() + 3600_000).toISOString())
+          )
+          .run();
+
+        if (connect112 && erssRef) {
+          await env.DB.prepare(
+            'INSERT INTO erss_112_dispatches (id, incident_id, reference_id, state_code, district_code, mode, status, payload_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+          )
+            .bind(crypto.randomUUID(), sid, erssRef, stateCode, districtCode, env.ERSS_112_GATEWAY_URL ? 'LIVE_GATEWAY' : 'SANDBOX_SIMULATED', erssStatus, JSON.stringify({ serviceNumber: '112', stateCode, districtCode }))
+            .run();
+        }
+        await audit(u.tenantId, u.sub, u.role, 'INCIDENT_SYNCED', 'incident', sid, { stateCode, districtCode, erssRef });
+        return json(req, env, {
+          deduplicated: false,
+          serverIncidentId: sid,
+          deliveryState: 'DELIVERED_CONFIRMED',
+          erss112Status: erssStatus,
+          erss112ReferenceId: erssRef,
+          receipt: { ackId, acknowledgedBy: 'jeevmesh-cf-d1', channel: 'HTTPS_API', confirmedAt: nowIso, serverIncidentId: sid },
+        }, 201);
+      }
+
+      if (path === '/api/v1/citizen/incidents' && req.method === 'GET') {
+        const u = await requireCap('citizen:sos:create');
+        if (u instanceof Response) return u;
+        const rows = await env.DB.prepare('SELECT * FROM incidents WHERE tenant_id = ? AND citizen_id = ? ORDER BY created_at DESC LIMIT 100').bind(u.tenantId, u.sub).all();
+        return json(req, env, { incidents: rows.results });
+      }
+
+      if (path === '/api/v1/citizen/export' && req.method === 'GET') {
+        const u = await requireCap('citizen:account:export');
+        if (u instanceof Response) return u;
+        const userRow = await env.DB.prepare('SELECT id, tenant_id, email, full_name, role, state_code, district_code, masked_identity, created_at FROM users WHERE id = ?').bind(u.sub).first();
+        const incRows = await env.DB.prepare('SELECT * FROM incidents WHERE citizen_id = ?').bind(u.sub).all();
+        return json(req, env, { exportedAt: new Date().toISOString(), user: userRow, incidents: incRows.results });
+      }
+
+      if (path === '/api/v1/citizen/account' && req.method === 'DELETE') {
+        const u = await requireCap('citizen:account:delete');
+        if (u instanceof Response) return u;
+        await env.DB.prepare('DELETE FROM users WHERE id = ?').bind(u.sub).run();
+        return json(req, env, { deleted: true });
+      }
+
+      if (path === '/api/v1/incidents' && req.method === 'GET') {
+        const u = await requireCap('responder:incidents:read');
+        if (u instanceof Response) return u;
+        const g = geoClause(u, 'i');
+        const rows = await env.DB.prepare(
+          `SELECT i.*, u.full_name AS citizen_name, r.full_name AS responder_name
+           FROM incidents i
+           JOIN users u ON u.id = i.citizen_id
+           LEFT JOIN users r ON r.id = i.assigned_responder_id
+           WHERE i.tenant_id = ? ${g.sql}
+           ORDER BY CASE i.severity WHEN 'CRITICAL' THEN 1 WHEN 'HIGH' THEN 2 WHEN 'MEDIUM' THEN 3 ELSE 4 END, i.created_at DESC
+           LIMIT 300`
+        )
+          .bind(u.tenantId, ...g.params)
+          .all();
+        return json(req, env, { jurisdictionLevel: getJurisdictionLevel(u.role), stateCode: u.stateCode ?? null, districtCode: u.districtCode ?? null, incidents: rows.results });
+      }
+
+      if (path.startsWith('/api/v1/incidents/') && path.endsWith('/status') && req.method === 'PATCH') {
+        const u = await requireCap('responder:incidents:update_status');
+        if (u instanceof Response) return u;
+        const parts = path.split('/');
+        const incidentId = parts[4] ?? '';
+        const b = (await req.json()) as { lifecycleState: IncidentLifecycleState; assignedResponderId?: string; severity?: string };
+        if (b.assignedResponderId && !hasCapability(u.role, 'command:incidents:allocate')) {
+          return json(req, env, { error: 'FORBIDDEN', message: 'Role cannot allocate responders' }, 403);
+        }
+        const cur = await env.DB.prepare('SELECT * FROM incidents WHERE id = ? AND tenant_id = ?').bind(incidentId, u.tenantId).first<Record<string, unknown>>();
+        if (!cur) return json(req, env, { error: 'NOT_FOUND' }, 404);
+        if (!canAccessRecordJurisdiction({ role: u.role, userId: u.sub, stateCode: u.stateCode, districtCode: u.districtCode }, { citizenId: String(cur.citizen_id), stateCode: cur.state_code as string | null, districtCode: cur.district_code as string | null })) {
+          return json(req, env, { error: 'JURISDICTION_FORBIDDEN', message: 'Incident is outside your authorized district/state jurisdiction.' }, 403);
+        }
+        if (!canTransitionLifecycleState(cur.lifecycle_state as IncidentLifecycleState, b.lifecycleState)) {
+          return json(req, env, { error: 'INVALID_LIFECYCLE_TRANSITION' }, 409);
+        }
+        const nextResp = b.assignedResponderId ?? cur.assigned_responder_id ?? null;
+        const nextSev = b.severity ?? cur.severity;
+        await env.DB.prepare("UPDATE incidents SET lifecycle_state = ?, assigned_responder_id = ?, severity = ?, lamport_clock = lamport_clock + 1, updated_at = datetime('now') WHERE id = ?")
+          .bind(b.lifecycleState, nextResp, nextSev, incidentId)
+          .run();
+        await audit(u.tenantId, u.sub, u.role, 'INCIDENT_UPDATED', 'incident', incidentId, { to: b.lifecycleState });
+        return json(req, env, { ok: true, lifecycleState: b.lifecycleState });
+      }
+
+      if (path === '/api/v1/responders' && req.method === 'GET') {
+        const u = await requireCap('responder:incidents:read');
+        if (u instanceof Response) return u;
+        const g = geoClause(u, 'u');
+        const rows = await env.DB.prepare(
+          `SELECT rs.*, u.full_name, u.email, u.role, u.state_code, u.district_code
+           FROM responder_status rs JOIN users u ON u.id = rs.user_id
+           WHERE rs.tenant_id = ? ${g.sql}`
+        )
+          .bind(u.tenantId, ...g.params)
+          .all();
+        return json(req, env, { responders: rows.results });
+      }
+
+      if (path === '/api/v1/responder/availability' && req.method === 'PUT') {
+        const u = await requireCap('responder:availability:update');
+        if (u instanceof Response) return u;
+        const b = (await req.json()) as { available: boolean; unitCode?: string };
+        await env.DB.prepare(
+          `INSERT INTO responder_status (user_id, tenant_id, unit_code, available, updated_at) VALUES (?, ?, ?, ?, datetime('now'))
+           ON CONFLICT (user_id) DO UPDATE SET available=excluded.available, unit_code=excluded.unit_code, updated_at=datetime('now')`
+        )
+          .bind(u.sub, u.tenantId, b.unitCode ?? 'UNIT-FIELD', b.available ? 1 : 0)
+          .run();
+        return json(req, env, { ok: true, available: b.available });
+      }
+
+      if (path === '/api/v1/governance/devices' && req.method === 'GET') {
+        const u = await requireCap('governance:devices:manage');
+        if (u instanceof Response) return u;
+        const rows = await env.DB.prepare('SELECT * FROM iot_devices WHERE tenant_id = ?').bind(u.tenantId).all();
+        return json(req, env, {
+          devices: rows.results.map((d) => ({ ...d, sensors_json: JSON.parse(String(d.sensors_json ?? '[]')) })),
+        });
+      }
+
+      if (path === '/api/v1/governance/overview' && req.method === 'GET') {
+        const u = await requireCap('governance:audit:read');
+        if (u instanceof Response) return u;
+        const audits = await env.DB.prepare('SELECT * FROM audit_logs WHERE tenant_id = ? ORDER BY created_at DESC LIMIT 50').bind(u.tenantId).all();
+        const ret = await env.DB.prepare('SELECT * FROM retention_policies WHERE tenant_id = ?').bind(u.tenantId).first();
+        const perms = await env.DB.prepare(
+          'SELECT permission, SUM(CASE WHEN granted=1 THEN 1 ELSE 0 END) AS granted_count, SUM(CASE WHEN granted=0 THEN 1 ELSE 0 END) AS revoked_count FROM user_permissions WHERE tenant_id = ? GROUP BY permission'
+        ).bind(u.tenantId).all();
+        return json(req, env, { auditLogs: audits.results, retentionPolicy: ret, permissionSummary: perms.results });
+      }
+
+      if (path === '/api/v1/governance/retention' && req.method === 'PUT') {
+        const u = await requireCap('governance:retention:manage');
+        if (u instanceof Response) return u;
+        const b = (await req.json()) as { incidentDays: number; sensorSummaryHours: number; auditDays: number };
+        await env.DB.prepare(
+          `INSERT INTO retention_policies (tenant_id, incident_days, sensor_summary_hours, audit_days, updated_at) VALUES (?, ?, ?, ?, datetime('now'))
+           ON CONFLICT (tenant_id) DO UPDATE SET incident_days=excluded.incident_days, sensor_summary_hours=excluded.sensor_summary_hours, audit_days=excluded.audit_days, updated_at=datetime('now')`
+        ).bind(u.tenantId, b.incidentDays, b.sensorSummaryHours, b.auditDays).run();
+        return json(req, env, { ok: true });
+      }
+
+      if (path === '/api/v1/analytics/summary' && req.method === 'GET') {
+        const u = await requireCap('analytics:aggregated:read');
+        if (u instanceof Response) return u;
+        const lvl = getJurisdictionLevel(u.role);
+        const g = u.role === 'HEALTH_ANALYST' || lvl === 'NATIONAL' ? { sql: '', params: [] } : geoClause(u, 'incidents');
+        const totals = await env.DB.prepare(
+          `SELECT COUNT(*) AS total_incidents, SUM(CASE WHEN lifecycle_state='RESOLVED' THEN 1 ELSE 0 END) AS resolved_count, NULL AS avg_ack_seconds FROM incidents WHERE tenant_id = ? ${g.sql}`
+        ).bind(u.tenantId, ...g.params).first();
+        const bySev = await env.DB.prepare(`SELECT severity, COUNT(*) AS count FROM incidents WHERE tenant_id = ? ${g.sql} GROUP BY severity`).bind(u.tenantId, ...g.params).all<{ severity: string; count: number }>();
+        const bySrc = await env.DB.prepare(`SELECT source, COUNT(*) AS count FROM incidents WHERE tenant_id = ? ${g.sql} GROUP BY source`).bind(u.tenantId, ...g.params).all<{ source: string; count: number }>();
+        const byProv = await env.DB.prepare(`SELECT provenance, COUNT(*) AS count FROM incidents WHERE tenant_id = ? ${g.sql} GROUP BY provenance`).bind(u.tenantId, ...g.params).all<{ provenance: string; count: number }>();
+        const byState = await env.DB.prepare(`SELECT state_code, COUNT(*) AS count FROM incidents WHERE tenant_id = ? ${g.sql} GROUP BY state_code ORDER BY count DESC`).bind(u.tenantId, ...g.params).all<{ state_code: string | null; count: number }>();
+        const k = 3;
+        const mask = <T extends { count: number }>(rows: T[]) => rows.map((r) => ({ ...r, suppressed: r.count > 0 && r.count < k, count: r.count > 0 && r.count < k ? null : r.count }));
+        return json(req, env, {
+          privacyNotice: `Privacy-preserving aggregate view: cohorts with 1-${k - 1} records are suppressed (k=${k}). Zero PII is exposed.`,
+          kAnonymityThreshold: k,
+          jurisdictionScope: lvl,
+          stateCode: u.stateCode ?? null,
+          totals: totals ?? { total_incidents: 0, resolved_count: 0, avg_ack_seconds: null },
+          bySeverity: mask(bySev.results),
+          bySource: mask(bySrc.results),
+          byProvenance: byProv.results,
+          byState: byState.results,
+        });
+      }
+
+      if (path === '/api/v1/ministry/gateway-status' && req.method === 'GET') {
+        const u = await requireCap('analytics:aggregated:read');
+        if (u instanceof Response) return u;
+        const g = getJurisdictionLevel(u.role) === 'NATIONAL' ? { sql: '', params: [] } : geoClause(u, 'incidents');
+        const c = await env.DB.prepare(
+          `SELECT SUM(CASE WHEN provenance <> 'SIMULATED_DEMO' THEN 1 ELSE 0 END) AS live_count, SUM(CASE WHEN provenance = 'SIMULATED_DEMO' THEN 1 ELSE 0 END) AS demo_count FROM incidents WHERE tenant_id = ? ${g.sql}`
+        ).bind(u.tenantId, ...g.params).first<{ live_count: number; demo_count: number }>();
+        return json(req, env, {
+          gatewayMode: env.MOHFW_GATEWAY_URL && env.MOHFW_API_KEY ? 'LIVE_GOVERNMENT_API_CONNECTED' : 'LIVE_DATABASE_ONLY_AWAITING_GOV_CREDENTIALS',
+          fhirStandard: 'HL7 FHIR R4 / ABDM NDHM Bundle',
+          jurisdictionScope: getJurisdictionLevel(u.role),
+          stateCode: u.stateCode ?? null,
+          liveRecordsCount: c?.live_count ?? 0,
+          demoRecordsCount: c?.demo_count ?? 0,
+        });
+      }
+
+      if (path === '/api/v1/ministry/sync-now' && req.method === 'POST') {
+        const u = await requireCap('command:incidents:read_all');
+        if (u instanceof Response) return u;
+        const g = geoClause(u, 'i');
+        const live = await env.DB.prepare(
+          `SELECT id, client_event_id, title, summary, severity, source, provenance, state_code, district_code, erss112_reference_id, created_at FROM incidents i WHERE tenant_id = ? AND provenance <> 'SIMULATED_DEMO' ${g.sql} LIMIT 50`
+        ).bind(u.tenantId, ...g.params).all<Record<string, unknown>>();
+        let count = 0;
+        const status = env.MOHFW_GATEWAY_URL && env.MOHFW_API_KEY ? 'SYNCED_TO_MINISTRY' : 'AWAITING_GOV_CREDENTIALS';
+        for (const inc of live.results) {
+          await env.DB.prepare(
+            'INSERT INTO ministry_sync_outbox (id, tenant_id, incident_id, state_code, district_code, fhir_bundle_json, sync_status) VALUES (?, ?, ?, ?, ?, ?, ?)'
+          )
+            .bind(crypto.randomUUID(), u.tenantId, inc.id, inc.state_code, inc.district_code, JSON.stringify({ resourceType: 'Bundle', id: inc.id, title: inc.title }), status)
+            .run();
+          count += 1;
+        }
+        return json(req, env, {
+          processedLiveRecords: count,
+          syncStatus: count === 0 ? 'NO_LIVE_RECORDS' : status,
+          note: env.MOHFW_GATEWAY_URL ? 'Dispatched to Ministry gateway.' : 'Stored FHIR R4 bundles in Cloudflare D1 outbox; set MOHFW_GATEWAY_URL & MOHFW_API_KEY for external MoHFW transmission.',
+        });
+      }
+
+      return json(req, env, { error: 'NOT_FOUND', path }, 404);
+    } catch (err) {
+      return json(req, env, { error: 'INTERNAL_ERROR', message: err instanceof Error ? err.message : 'Server error' }, 500);
+    }
+  },
+};

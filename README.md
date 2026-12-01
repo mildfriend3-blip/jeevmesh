@@ -2,6 +2,12 @@
 
 **Local Response. Connected Care. Even Offline.**
 
+## Live Cloudflare Deployment
+
+- **Live Web Platform (All 5 Portals):** https://jeevmesh-web.mildfriend3-actionproof.workers.dev
+- **Live Backend API + D1 Database:** https://jeevmesh-api.mildfriend3-actionproof.workers.dev
+- **API Health Check:** https://jeevmesh-api.mildfriend3-actionproof.workers.dev/health
+
 > *Working Name Notice:* "JeevMesh" is a working product name pending independent trademark and domain availability checks prior to commercial release.
 
 JeevMesh is an offline-first emergency response, ERSS-112 connected, and privacy-preserving personal safety platform engineered from scratch.
