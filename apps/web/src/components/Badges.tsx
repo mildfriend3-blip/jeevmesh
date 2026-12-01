@@ -62,28 +62,48 @@ export function ProvenanceBadge({ provenance }: { provenance: DataProvenance }) 
 }
 
 export function LifecycleBadge({ state }: { state: IncidentLifecycleState }) {
+  const labels: Record<IncidentLifecycleState, string> = {
+    OPEN: 'Open',
+    ACKNOWLEDGED: 'Acknowledged',
+    DISPATCHED: 'Team Dispatched',
+    ON_SCENE: 'On Scene',
+    RESOLVED: 'Resolved',
+    CANCELLED: 'False Alarm / Closed',
+  };
+  const colors: Record<IncidentLifecycleState, string> = {
+    OPEN: 'border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-300',
+    ACKNOWLEDGED: 'border-sky-500/40 bg-sky-500/10 text-sky-600 dark:text-sky-300',
+    DISPATCHED: 'border-jm-brand/40 bg-jm-brand/15 text-jm-brand',
+    ON_SCENE: 'border-indigo-500/40 bg-indigo-500/15 text-indigo-600 dark:text-indigo-300',
+    RESOLVED: 'border-emerald-500/40 bg-emerald-500/15 text-emerald-600 dark:text-emerald-300',
+    CANCELLED: 'border-zinc-500/30 bg-zinc-500/10 text-jm-muted',
+  };
   return (
-    <span className="inline-flex items-center rounded-md border border-jm-border bg-jm-elevated px-2 py-0.5 font-mono text-[11px] font-medium text-jm-text">
-      {state}
+    <span className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${colors[state]}`}>
+      {labels[state]}
     </span>
   );
 }
 
 export function AlarmVerificationBadge({ state }: { state?: AlarmVerificationState | string | null }) {
   const val = (state ?? 'UNVERIFIED') as AlarmVerificationState;
-  const styles: Record<AlarmVerificationState, string> = {
-    UNVERIFIED: 'bg-amber-500/15 text-amber-600 dark:text-amber-300 border-amber-500/40',
-    VERIFIED_TRUE: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 border-emerald-500/40',
-    FALSE_ALARM: 'bg-zinc-500/15 text-zinc-500 dark:text-zinc-400 border-zinc-500/40',
-  };
-  const labels: Record<AlarmVerificationState, string> = {
-    UNVERIFIED: 'ALARM: UNVERIFIED',
-    VERIFIED_TRUE: 'TRUE EMERGENCY',
-    FALSE_ALARM: 'FALSE ALARM',
-  };
+  if (val === 'UNVERIFIED') {
+    return (
+      <span className="inline-flex items-center rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-600 dark:text-amber-300">
+        Needs Check
+      </span>
+    );
+  }
+  if (val === 'VERIFIED_TRUE') {
+    return (
+      <span className="inline-flex items-center rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-600 dark:text-emerald-300">
+        Verified
+      </span>
+    );
+  }
   return (
-    <span className={`inline-flex items-center rounded-md border px-2 py-0.5 font-mono text-[10px] font-bold ${styles[val] ?? styles.UNVERIFIED}`}>
-      {labels[val] ?? 'ALARM: UNVERIFIED'}
+    <span className="inline-flex items-center rounded-full border border-zinc-500/30 bg-zinc-500/10 px-2 py-0.5 text-[11px] font-medium text-jm-muted">
+      False Alarm
     </span>
   );
 }

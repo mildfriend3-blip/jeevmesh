@@ -1,7 +1,15 @@
 'use client';
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Building2, Compass, Navigation, PhoneCall, RefreshCw, ShieldCheck, Users, X } from 'lucide-react';
+import {
+  Building2,
+  Compass,
+  MapPin,
+  Navigation,
+  RefreshCw,
+  ShieldCheck,
+  X,
+} from 'lucide-react';
 import {
   INDIA_STATES_AND_UTS,
   getAllDistrictEntries,
@@ -15,7 +23,6 @@ import { useAppContext } from '@/components/ThemeAndSessionContext';
 import {
   AlarmVerificationBadge,
   LifecycleBadge,
-  ProvenanceBadge,
   SeverityBadge,
 } from '@/components/Badges';
 import { IncidentTriageControls } from '@/components/IncidentTriageControls';
@@ -35,7 +42,6 @@ interface CommandIncident {
   source: string;
   state_code: string | null;
   district_code: string | null;
-  erss112_status: string | null;
   erss112_reference_id: string | null;
   citizen_name: string;
   responder_name: string | null;
@@ -57,6 +63,8 @@ interface ResponderRow {
   user_id: string;
   full_name: string;
   unit_code: string;
+  role: string;
+  district_code: string | null;
   available: boolean | number;
   last_lat: number | null;
   last_lon: number | null;
@@ -74,13 +82,14 @@ interface LiveTrackRow {
   captured_at: string;
 }
 
+type CommandTab = 'DISPATCH' | 'DISTRICTS' | 'GPS_MINISTRY';
+
 export default function CommandPortalPage() {
   const { user, token, isEffectivelyOffline, simulateOffline } = useAppContext();
+  const [activeTab, setActiveTab] = useState<CommandTab>('DISPATCH');
   const [incidents, setIncidents] = useState<CommandIncident[]>([]);
   const [responders, setResponders] = useState<ResponderRow[]>([]);
   const [liveTracks, setLiveTracks] = useState<LiveTrackRow[]>([]);
-  const [supportLocation, setSupportLocation] = useState<{ lat: number; lon: number } | null>(null);
-  const [statusNote, setStatusNote] = useState<string | null>(null);
   const [gatewayStatus, setGatewayStatus] = useState<{
     gatewayMode: string;
     fhirStandard: string;
@@ -88,11 +97,13 @@ export default function CommandPortalPage() {
     demoRecordsCount: number;
   } | null>(null);
   const [syncNote, setSyncNote] = useState<string | null>(null);
+  const [supportLocation, setSupportLocation] = useState<{ lat: number; lon: number } | null>(null);
+  const [statusNote, setStatusNote] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [stateFilter, setStateFilter] = useState<string>('ALL');
   const [districtSearch, setDistrictSearch] = useState('');
+  const [selectedTeamByIncident, setSelectedTeamByIncident] = useState<Record<string, string>>({});
 
-  // Clickable District Inspector State
   const [selectedDistrictDetail, setSelectedDistrictDetail] = useState<{
     districtCode: string;
     districtName: string;
@@ -103,6 +114,13 @@ export default function CommandPortalPage() {
   const [loadingDistrict, setLoadingDistrict] = useState(false);
 
   const allDistricts = useMemo(() => getAllDistrictEntries(), []);
+  const districtNameMap = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const d of allDistricts) {
+      m.set(d.districtCode, `${d.districtName}, ${d.stateCode}`);
+    }
+    return m;
+  }, [allDistricts]);
 
   const visibleDistricts = useMemo(() => {
     if (!user) return [];
@@ -123,9 +141,15 @@ export default function CommandPortalPage() {
       );
     }
     return stateFilter === 'ALL' && !districtSearch && user.jurisdictionLevel === 'NATIONAL'
-      ? list.slice(0, 72)
+      ? list.slice(0, 48)
       : list;
   }, [allDistricts, districtSearch, stateFilter, user]);
+
+  const filteredIncidents = useMemo(() => {
+    if (selectedDistrictDetail) return selectedDistrictDetail.incidents;
+    if (stateFilter !== 'ALL') return incidents.filter((i) => i.state_code === stateFilter);
+    return incidents;
+  }, [incidents, selectedDistrictDetail, stateFilter]);
 
   const loadCommandView = useCallback(async () => {
     if (!token || isEffectivelyOffline) return;
@@ -155,6 +179,10 @@ export default function CommandPortalPage() {
     }
   }, [isEffectivelyOffline, simulateOffline, token]);
 
+  useEffect(() => {
+    void loadCommandView();
+  }, [loadCommandView]);
+
   async function recordDeskLiveGps() {
     if (!token) return;
     setError(null);
@@ -181,24 +209,16 @@ export default function CommandPortalPage() {
               capturedAt: new Date().toISOString(),
             },
           });
-          setStatusNote(
-            `Recorded live dispatch GPS: ${coords.lat.toFixed(5)}, ${coords.lon.toFixed(5)}`
-          );
+          setStatusNote(`Your live location saved: ${coords.lat.toFixed(4)}, ${coords.lon.toFixed(4)}`);
           await loadCommandView();
         } catch (err) {
-          setError(err instanceof Error ? err.message : 'Failed to record live location');
+          setError(err instanceof Error ? err.message : 'Failed to save live location');
         }
       },
-      (err) => {
-        setError(`GPS permission/signal error: ${err.message}`);
-      },
+      (err) => setError(`GPS error: ${err.message}`),
       { enableHighAccuracy: true, timeout: 8000, maximumAge: 10000 }
     );
   }
-
-  useEffect(() => {
-    void loadCommandView();
-  }, [loadCommandView]);
 
   async function inspectDistrict(districtCode: string, districtName: string, stateName: string) {
     if (!token) return;
@@ -224,26 +244,25 @@ export default function CommandPortalPage() {
     }
   }
 
-  async function allocateResponder(incidentId: string, responderId: string) {
+  async function allocateLocalTeam(incident: CommandIncident, responderId: string) {
     if (!token || !responderId) return;
-    await apiRequest(`/api/v1/incidents/${incidentId}/status`, {
-      method: 'PATCH',
-      token,
-      simulateOffline,
-      body: { lifecycleState: 'DISPATCHED', assignedResponderId: responderId },
-    });
-    await loadCommandView();
-  }
-
-  async function reprioritize(incidentId: string, currentState: IncidentLifecycleState, severity: IncidentSeverity) {
-    if (!token) return;
-    await apiRequest(`/api/v1/incidents/${incidentId}/status`, {
-      method: 'PATCH',
-      token,
-      simulateOffline,
-      body: { lifecycleState: currentState, severity },
-    });
-    await loadCommandView();
+    setError(null);
+    try {
+      await apiRequest(`/api/v1/incidents/${incident.id}/dispatch-support`, {
+        method: 'POST',
+        token,
+        simulateOffline,
+        body: {
+          responderId,
+          supportOriginLat: supportLocation?.lat,
+          supportOriginLon: supportLocation?.lon,
+        },
+      });
+      setStatusNote(`Dispatched selected ${incident.district_code ?? ''} support unit.`);
+      await loadCommandView();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to assign support team');
+    }
   }
 
   async function triggerMinistrySync() {
@@ -262,18 +281,17 @@ export default function CommandPortalPage() {
   }
 
   const { mapMarkers, mapRoutes } = useMemo(() => {
-    const activeIncidents = selectedDistrictDetail ? selectedDistrictDetail.incidents : incidents;
     const activeResponders = selectedDistrictDetail ? selectedDistrictDetail.responders : responders;
     const markers: MapMarkerItem[] = [];
     const routes: MapRouteItem[] = [];
-    for (const i of activeIncidents) {
+    for (const i of filteredIncidents) {
       if (i.location_consent && i.location_lat !== null && i.location_lon !== null) {
         markers.push({
           id: i.id,
           lat: i.location_lat,
           lon: i.location_lon,
           label: `${i.severity}: ${i.title}`,
-          sublabel: `Origin · ${i.district_code ?? ''} · ${i.lifecycle_state}`,
+          sublabel: `${districtNameMap.get(i.district_code ?? '') ?? i.district_code ?? ''} · ${i.lifecycle_state}`,
           kind:
             i.severity === 'CRITICAL'
               ? 'INCIDENT_CRITICAL'
@@ -291,7 +309,7 @@ export default function CommandPortalPage() {
           id: `cmd-route-${i.id}`,
           from: [oLat, oLon],
           to: [tLat, tLon],
-          label: `${i.responder_unit_code ?? 'SUPPORT'} -> ${i.title}`,
+          label: `${i.responder_unit_code ?? 'Team'} -> ${i.title}`,
           color: '#ef4444',
         });
       }
@@ -302,8 +320,8 @@ export default function CommandPortalPage() {
           id: r.user_id,
           lat: r.last_lat,
           lon: r.last_lon,
-          label: `${r.unit_code} (${r.available ? 'Available' : 'Busy'})`,
-          sublabel: `Support · ${r.full_name}`,
+          label: `${r.unit_code} (${r.district_code ?? ''})`,
+          sublabel: r.full_name,
           kind: 'RESPONDER',
         });
       }
@@ -313,23 +331,24 @@ export default function CommandPortalPage() {
         id: 'desk-gps',
         lat: supportLocation.lat,
         lon: supportLocation.lon,
-        label: `My Command/Support GPS (${user?.credentialId ?? user?.role ?? 'DESK'})`,
+        label: `Your Desk Location`,
         kind: 'RESPONDER',
       });
     }
     return { mapMarkers: markers, mapRoutes: routes };
-  }, [incidents, responders, selectedDistrictDetail, supportLocation, user?.credentialId, user?.role]);
+  }, [districtNameMap, filteredIncidents, responders, selectedDistrictDetail, supportLocation]);
 
   const openCount = incidents.filter((i) => i.lifecycle_state !== 'RESOLVED' && i.lifecycle_state !== 'CANCELLED').length;
-  const criticalCount = incidents.filter((i) => i.severity === 'CRITICAL' && i.lifecycle_state !== 'RESOLVED').length;
+  const criticalCount = incidents.filter((i) => i.severity === 'CRITICAL' && i.lifecycle_state !== 'RESOLVED' && i.lifecycle_state !== 'CANCELLED').length;
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
+      {/* Clean Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold">Portal C · District Hospital &amp; Ministry Command</h1>
+          <h1 className="text-2xl font-bold">Emergency Command</h1>
           <p className="text-xs text-jm-muted">
-            Interactive OpenStreetMap/PostGIS GPS visualization and clickable 791-district command center.
+            Verify alerts, send the exact city or district support team, and track live GPS locations.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -337,301 +356,308 @@ export default function CommandPortalPage() {
             type="button"
             disabled={!token}
             onClick={() => void recordDeskLiveGps()}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-jm-brand/40 bg-jm-brand/15 px-3 py-1.5 text-xs font-semibold text-jm-brand hover:opacity-90 disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-jm-brand/40 bg-jm-brand/10 px-3 py-1.5 text-xs font-semibold text-jm-brand hover:opacity-90 disabled:opacity-50"
           >
-            <Navigation className="h-3.5 w-3.5" /> Record My Live GPS
+            <Navigation className="h-3.5 w-3.5" /> Share My Live GPS
           </button>
           <button
             type="button"
             onClick={() => void loadCommandView()}
             className="inline-flex items-center gap-1.5 rounded-lg border border-jm-border bg-jm-surface px-3 py-1.5 text-xs font-semibold"
           >
-            <RefreshCw className="h-3.5 w-3.5" /> Sync View
+            <RefreshCw className="h-3.5 w-3.5" /> Refresh
           </button>
         </div>
       </div>
 
       {!token && (
         <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-xs">
-          Sign in as <strong>DISTRICT_HOSPITAL</strong>, <strong>STATE_MINISTRY</strong>, or{' '}
-          <strong>CENTRAL_MINISTRY</strong> on the Home page to inspect your authorized jurisdiction.
+          Please sign in on the Overview page with your <strong>District Hospital</strong>,{' '}
+          <strong>State Ministry</strong>, or <strong>Central Ministry</strong> credentials.
         </div>
       )}
 
       {user && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-jm-brand/30 bg-jm-brand/10 px-4 py-3 text-xs">
-          <div>
-            <strong>Jurisdiction Clearance:</strong>{' '}
-            <span className="font-mono font-bold text-jm-brand">{user.jurisdictionLevel ?? 'DISTRICT'}</span>
-            {user.facilityName ? ` · ${user.facilityName}` : ''}
-            {user.stateCode ? ` · State/UT: ${user.stateCode}` : ' · All 28 States & 8 UTs'}
-            {user.districtCode ? ` · District: ${user.districtCode}` : ''}
+        <div className="grid gap-3 sm:grid-cols-4">
+          <div className="rounded-xl border border-jm-border bg-jm-surface px-4 py-3">
+            <div className="text-[11px] text-jm-muted">Your Access Scope</div>
+            <div className="mt-0.5 text-sm font-bold text-jm-brand">
+              {user.jurisdictionLevel === 'NATIONAL'
+                ? 'All India (Central)'
+                : user.jurisdictionLevel === 'STATE'
+                  ? `State: ${user.stateCode}`
+                  : `District: ${user.districtCode}`}
+            </div>
           </div>
-          <span className="font-mono text-[11px] text-jm-muted">
-            Showing {incidents.length} authorized record(s)
-          </span>
+          <div className="rounded-xl border border-jm-border bg-jm-surface px-4 py-3">
+            <div className="text-[11px] text-jm-muted">Active Emergencies</div>
+            <div className="mt-0.5 text-xl font-bold">{openCount}</div>
+          </div>
+          <div className="rounded-xl border border-red-500/30 bg-jm-surface px-4 py-3">
+            <div className="text-[11px] text-red-500">Critical Open</div>
+            <div className="mt-0.5 text-xl font-bold text-red-500">{criticalCount}</div>
+          </div>
+          <div className="rounded-xl border border-jm-border bg-jm-surface px-4 py-3">
+            <div className="text-[11px] text-jm-muted">Local Support Units Ready</div>
+            <div className="mt-0.5 text-xl font-bold">
+              {responders.filter((r) => Boolean(r.available)).length}
+            </div>
+          </div>
         </div>
       )}
 
       {statusNote && (
-        <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 p-3.5 text-xs font-medium text-emerald-600 dark:text-emerald-300">
+        <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-4 py-2.5 text-xs font-medium text-emerald-600 dark:text-emerald-300">
           {statusNote}
         </div>
       )}
 
       {error && (
-        <div className="rounded-xl border border-red-500/40 bg-red-500/10 p-4 text-xs text-red-500">
+        <div className="rounded-xl border border-red-500/40 bg-red-500/10 px-4 py-2.5 text-xs text-red-500">
           {error}
         </div>
       )}
 
-      {gatewayStatus && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-jm-border bg-jm-surface p-4 text-xs">
-          <div className="space-y-1">
-            <div className="font-bold text-jm-brand">
-              Ministry of Health Live Records Bridge · {gatewayStatus.fhirStandard}
-            </div>
-            <div className="text-jm-muted">
-              Mode: <span className="font-mono font-semibold">{gatewayStatus.gatewayMode}</span> · Live Verified:{' '}
-              <strong>{gatewayStatus.liveRecordsCount}</strong> · Demo: <strong>{gatewayStatus.demoRecordsCount}</strong>
-            </div>
-            {syncNote && <div className="font-medium text-emerald-500">{syncNote}</div>}
-          </div>
+      {/* Simple 3-Tab Switcher to avoid UI overwhelm */}
+      {user && (
+        <div className="flex flex-wrap gap-2 border-b border-jm-border pb-3">
           <button
             type="button"
-            onClick={() => void triggerMinistrySync()}
-            className="rounded-lg bg-jm-brand px-3 py-1.5 text-xs font-semibold text-white"
+            onClick={() => setActiveTab('DISPATCH')}
+            className={`rounded-lg px-3.5 py-2 text-xs font-semibold transition ${
+              activeTab === 'DISPATCH'
+                ? 'bg-jm-brand text-white'
+                : 'border border-jm-border bg-jm-surface text-jm-muted hover:text-jm-text'
+            }`}
           >
-            Sync Live Records to Ministry Outbox
+            Live Emergencies &amp; Map ({filteredIncidents.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('DISTRICTS')}
+            className={`rounded-lg px-3.5 py-2 text-xs font-semibold transition ${
+              activeTab === 'DISTRICTS'
+                ? 'bg-jm-brand text-white'
+                : 'border border-jm-border bg-jm-surface text-jm-muted hover:text-jm-text'
+            }`}
+          >
+            District Hospitals ({allDistricts.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('GPS_MINISTRY')}
+            className={`rounded-lg px-3.5 py-2 text-xs font-semibold transition ${
+              activeTab === 'GPS_MINISTRY'
+                ? 'bg-jm-brand text-white'
+                : 'border border-jm-border bg-jm-surface text-jm-muted hover:text-jm-text'
+            }`}
+          >
+            Live GPS Log &amp; Ministry Sync ({liveTracks.length})
           </button>
         </div>
       )}
 
-      <div className="grid gap-4 sm:grid-cols-4">
-        <div className="rounded-xl border border-jm-border bg-jm-surface p-4">
-          <div className="text-xs text-jm-muted">Active Incidents (In Scope)</div>
-          <div className="mt-1 text-2xl font-bold">{openCount}</div>
-        </div>
-        <div className="rounded-xl border border-red-500/30 bg-jm-surface p-4">
-          <div className="text-xs text-red-500">Critical Active</div>
-          <div className="mt-1 text-2xl font-bold text-red-500">{criticalCount}</div>
-        </div>
-        <div className="rounded-xl border border-jm-border bg-jm-surface p-4">
-          <div className="text-xs text-jm-muted">Responders / Ambulances</div>
-          <div className="mt-1 text-2xl font-bold">
-            {responders.filter((r) => r.available).length} / {responders.length}
-          </div>
-        </div>
-        <div className="rounded-xl border border-jm-border bg-jm-surface p-4">
-          <div className="text-xs text-jm-muted">ERSS-112 &amp; Spatial DB</div>
-          <div className="mt-1 inline-flex items-center gap-1.5 text-sm font-bold text-jm-brand">
-            <PhoneCall className="h-3.5 w-3.5" />
-            {isEffectivelyOffline ? 'OFFLINE / LOCAL' : 'POSTGIS + 112 READY'}
-          </div>
-        </div>
-      </div>
-
-      <div className="grid gap-6 lg:grid-cols-12">
-        <section className="rounded-2xl border border-jm-border bg-jm-surface p-5 lg:col-span-5">
-          <div className="mb-3 flex items-center justify-between">
-            <div className="flex items-center gap-2 text-sm font-bold">
-              <Compass className="h-4 w-4 text-jm-brand" />
-              Live WGS84 / PostGIS Map
-            </div>
-            {selectedDistrictDetail && (
-              <button
-                type="button"
-                onClick={() => setSelectedDistrictDetail(null)}
-                className="text-xs font-semibold text-jm-brand hover:underline"
-              >
-                Clear District Filter
-              </button>
-            )}
-          </div>
-          <InteractiveEmergencyMap markers={mapMarkers} routes={mapRoutes} heightClass="h-72" />
-        </section>
-
-        <section className="space-y-3 rounded-2xl border border-jm-border bg-jm-surface p-5 lg:col-span-7">
-          <div className="flex items-center gap-2 text-sm font-bold">
-            <ShieldCheck className="h-4 w-4 text-jm-brand" />
-            Incident Allocation &amp; ERSS-112 Priority Matrix
-          </div>
-
-          <div className="space-y-2.5">
-            {incidents.map((inc) => (
-              <div
-                key={inc.id}
-                className="flex flex-col gap-3 rounded-xl border border-jm-border bg-jm-elevated p-3"
-              >
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div className="space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <SeverityBadge severity={inc.severity} />
-                      <span className="text-sm font-bold">{inc.title}</span>
-                      <ProvenanceBadge provenance={inc.provenance} />
-                      <AlarmVerificationBadge state={inc.alarm_verification} />
-                      <LifecycleBadge state={inc.lifecycle_state} />
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2 text-xs text-jm-muted">
-                      <span>Citizen: {inc.citizen_name}</span>
-                      <span>· {inc.state_code}/{inc.district_code}</span>
-                      <span>
-                        · Origin GPS:{' '}
-                        {inc.location_consent && inc.location_lat !== null && inc.location_lon !== null
-                          ? `${inc.location_lat.toFixed(4)}, ${inc.location_lon.toFixed(4)}`
-                          : 'No consent'}
-                      </span>
-                      <span>
-                        · Unit: {inc.responder_unit_code ? `${inc.responder_unit_code} · ` : ''}
-                        {inc.responder_name ?? 'Unassigned'}
-                      </span>
-                      {inc.erss112_reference_id && (
-                        <span className="rounded bg-red-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-red-500">
-                          {inc.erss112_reference_id}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2">
-                    <select
-                      aria-label="Priority"
-                      value={inc.severity}
-                      onChange={(e) =>
-                        void reprioritize(inc.id, inc.lifecycle_state, e.target.value as IncidentSeverity)
-                      }
-                      className="rounded-lg border border-jm-border bg-jm-surface px-2 py-1 text-xs"
-                    >
-                      <option value="CRITICAL">CRITICAL</option>
-                      <option value="HIGH">HIGH</option>
-                      <option value="MEDIUM">MEDIUM</option>
-                      <option value="LOW">LOW</option>
-                    </select>
-
-                    <select
-                      aria-label="Assign Responder"
-                      value={inc.assigned_responder_id ?? ''}
-                      onChange={(e) => void allocateResponder(inc.id, e.target.value)}
-                      className="rounded-lg border border-jm-border bg-jm-surface px-2 py-1 text-xs"
-                    >
-                      <option value="">Assign unit...</option>
-                      {responders.map((r) => (
-                        <option key={r.user_id} value={r.user_id}>
-                          {r.unit_code} ({r.full_name})
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-
-                <IncidentTriageControls
-                  incident={inc}
-                  token={token}
-                  simulateOffline={simulateOffline}
-                  supportLocation={supportLocation}
-                  onUpdated={loadCommandView}
-                  onError={setError}
-                  onSuccessNote={setStatusNote}
-                />
+      {/* TAB 1: Active Emergencies & Map */}
+      {activeTab === 'DISPATCH' && (
+        <div className="grid gap-6 lg:grid-cols-12">
+          <section className="rounded-2xl border border-jm-border bg-jm-surface p-4 lg:col-span-5">
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-sm font-bold">
+                <Compass className="h-4 w-4 text-jm-brand" />
+                Live Map
               </div>
-            ))}
-          </div>
-
-          <div className="border-t border-jm-border pt-3">
-            <div className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-jm-muted">
-              <Users className="h-3.5 w-3.5" /> Authorized Responder &amp; Ambulance Units
+              {selectedDistrictDetail && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedDistrictDetail(null)}
+                  className="text-xs font-semibold text-jm-brand hover:underline"
+                >
+                  Show All
+                </button>
+              )}
             </div>
-            <div className="flex flex-wrap gap-2">
-              {responders.map((r) => (
-                <span
-                  key={r.user_id}
+            <InteractiveEmergencyMap markers={mapMarkers} routes={mapRoutes} heightClass="h-80" />
+            <p className="mt-2.5 text-[11px] text-jm-muted">
+              Red pins show where SOS alerts came from. Teal pins show local district support units.
+            </p>
+          </section>
+
+          <section className="space-y-3 rounded-2xl border border-jm-border bg-jm-surface p-4 lg:col-span-7">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-sm font-bold">
+                <ShieldCheck className="h-4 w-4 text-jm-brand" />
+                Incoming Emergencies
+              </div>
+              {user?.jurisdictionLevel === 'NATIONAL' && (
+                <select
+                  aria-label="Filter by state"
+                  value={stateFilter}
+                  onChange={(e) => setStateFilter(e.target.value)}
                   className="rounded-lg border border-jm-border bg-jm-elevated px-2.5 py-1 text-xs"
                 >
-                  <strong>{r.unit_code}</strong> · {r.full_name} ·{' '}
-                  <span className={r.available ? 'text-emerald-500' : 'text-zinc-400'}>
-                    {r.available ? 'Available' : 'Busy'}
-                  </span>
-                </span>
-              ))}
+                  <option value="ALL">All States &amp; UTs</option>
+                  {INDIA_STATES_AND_UTS.map((s) => (
+                    <option key={s.code} value={s.code}>
+                      {s.name}
+                    </option>
+                  ))}
+                </select>
+              )}
             </div>
-          </div>
-        </section>
-      </div>
 
-      {/* Selected Clickable District Inspector */}
-      {selectedDistrictDetail && (
-        <section className="rounded-2xl border-2 border-jm-brand bg-jm-surface p-5">
-          <div className="mb-3 flex items-center justify-between">
-            <div>
-              <h2 className="text-base font-bold text-jm-brand">
-                Live District Status: {selectedDistrictDetail.districtName} ({selectedDistrictDetail.stateName})
-              </h2>
-              <div className="font-mono text-xs text-jm-muted">
-                District Code: {selectedDistrictDetail.districtCode} · Hospital ID: HOSP-
-                {selectedDistrictDetail.districtCode}
+            {filteredIncidents.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-jm-border p-8 text-center text-xs text-jm-muted">
+                No emergencies in this area right now.
               </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => setSelectedDistrictDetail(null)}
-              className="rounded-lg border border-jm-border p-1.5 text-jm-muted hover:text-jm-text"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          </div>
+            ) : (
+              <div className="space-y-3">
+                {filteredIncidents.map((inc) => {
+                  // Strictly show ONLY support teams from THIS emergency's city/district!
+                  const localTeams = responders.filter(
+                    (r) => !inc.district_code || r.district_code === inc.district_code
+                  );
+                  const chosenTeam =
+                    selectedTeamByIncident[inc.id] ?? inc.assigned_responder_id ?? '';
+                  const cleanTitle = inc.title.replace(/^\[DEMO\]\s*/i, '');
+                  const placeLabel =
+                    districtNameMap.get(inc.district_code ?? '') ?? inc.district_code ?? 'India';
 
-          {loadingDistrict ? (
-            <div className="text-xs text-jm-muted">Loading district activity...</div>
-          ) : selectedDistrictDetail.incidents.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-jm-border p-4 text-xs text-jm-muted">
-              No active SOS or emergency incidents reported in {selectedDistrictDetail.districtName}. Responders on
-              duty: {selectedDistrictDetail.responders.length}.
-            </div>
-          ) : (
-            <div className="space-y-2">
-              {selectedDistrictDetail.incidents.map((inc) => (
-                <div
-                  key={inc.id}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-jm-border bg-jm-elevated p-3 text-xs"
-                >
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <SeverityBadge severity={inc.severity} />
-                      <span className="font-bold">{inc.title}</span>
-                      <ProvenanceBadge provenance={inc.provenance} />
+                  return (
+                    <div
+                      key={inc.id}
+                      className="space-y-3 rounded-xl border border-jm-border bg-jm-elevated p-4"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <SeverityBadge severity={inc.severity} />
+                            <h3 className="text-sm font-bold">{cleanTitle}</h3>
+                            {inc.provenance === 'SIMULATED_DEMO' && (
+                              <span className="rounded bg-zinc-500/15 px-1.5 py-0.5 text-[10px] text-jm-muted">
+                                Sample
+                              </span>
+                            )}
+                          </div>
+                          <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-jm-muted">
+                            <span className="font-medium text-jm-text">{placeLabel}</span>
+                            <span>Caller: {inc.citizen_name}</span>
+                            {inc.location_consent && inc.location_lat !== null && inc.location_lon !== null && (
+                              <span className="inline-flex items-center gap-1 font-mono text-jm-brand">
+                                <MapPin className="h-3 w-3" />
+                                {inc.location_lat.toFixed(4)}, {inc.location_lon.toFixed(4)}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <AlarmVerificationBadge state={inc.alarm_verification} />
+                          <LifecycleBadge state={inc.lifecycle_state} />
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-jm-border/60 pt-2.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <select
+                            aria-label={`Choose local support team for ${placeLabel}`}
+                            value={chosenTeam}
+                            onChange={(e) => {
+                              const nextId = e.target.value;
+                              setSelectedTeamByIncident((prev) => ({ ...prev, [inc.id]: nextId }));
+                              if (nextId) void allocateLocalTeam(inc, nextId);
+                            }}
+                            disabled={inc.lifecycle_state === 'RESOLVED' || inc.lifecycle_state === 'CANCELLED'}
+                            className="rounded-lg border border-jm-border bg-jm-surface px-2.5 py-1.5 text-xs disabled:opacity-50"
+                          >
+                            <option value="">
+                              {localTeams.length > 0
+                                ? `Choose ${inc.district_code ?? 'local'} team...`
+                                : `No units registered in ${inc.district_code ?? 'district'}`}
+                            </option>
+                            {localTeams.map((r) => (
+                              <option key={r.user_id} value={r.user_id}>
+                                {r.full_name} ({r.unit_code})
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        <IncidentTriageControls
+                          incident={inc}
+                          token={token}
+                          simulateOffline={simulateOffline}
+                          supportLocation={supportLocation}
+                          selectedResponderId={chosenTeam || undefined}
+                          onUpdated={loadCommandView}
+                          onError={setError}
+                          onSuccessNote={setStatusNote}
+                        />
+                      </div>
                     </div>
-                    <div className="mt-1 text-jm-muted">
-                      Citizen: {inc.citizen_name} · 112 Ref: {inc.erss112_reference_id ?? 'N/A'}
-                    </div>
-                  </div>
-                  <LifecycleBadge state={inc.lifecycle_state} />
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        </div>
       )}
 
-      {/* Clickable District Hospital Explorer */}
-      {user && (
-        <section className="rounded-2xl border border-jm-border bg-jm-surface p-5">
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+      {/* TAB 2: Browse Districts */}
+      {activeTab === 'DISTRICTS' && user && (
+        <section className="space-y-4 rounded-2xl border border-jm-border bg-jm-surface p-5">
+          {selectedDistrictDetail && (
+            <div className="rounded-xl border border-jm-brand bg-jm-brand/5 p-4">
+              <div className="mb-2 flex items-center justify-between">
+                <div>
+                  <h2 className="text-sm font-bold text-jm-brand">
+                    {selectedDistrictDetail.districtName}, {selectedDistrictDetail.stateName}
+                  </h2>
+                  <p className="text-xs text-jm-muted">
+                    Local Teams ({selectedDistrictDetail.responders.length}) · Active Alerts (
+                    {selectedDistrictDetail.incidents.length})
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedDistrictDetail(null)}
+                  className="rounded-lg border border-jm-border p-1 text-jm-muted hover:text-jm-text"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              {loadingDistrict ? (
+                <div className="text-xs text-jm-muted">Loading district status...</div>
+              ) : (
+                <div className="flex flex-wrap gap-2">
+                  {selectedDistrictDetail.responders.map((r) => (
+                    <span
+                      key={r.user_id}
+                      className="rounded-lg border border-jm-border bg-jm-surface px-2.5 py-1 text-xs"
+                    >
+                      <strong>{r.unit_code}</strong> · {r.full_name}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-sm font-bold">
               <Building2 className="h-4 w-4 text-jm-brand" />
-              Click Any District to Inspect Live Activity ({allDistricts.length} National · 36 States/UTs)
+              Click Any City / District to Check Local Teams &amp; Alerts
             </div>
             <div className="flex flex-wrap gap-2">
               <input
                 value={districtSearch}
                 onChange={(e) => setDistrictSearch(e.target.value)}
-                placeholder="Search district..."
-                className="rounded-lg border border-jm-border bg-jm-elevated px-2.5 py-1 text-xs"
+                placeholder="Search city or district..."
+                className="rounded-lg border border-jm-border bg-jm-elevated px-3 py-1.5 text-xs"
               />
               {user.jurisdictionLevel === 'NATIONAL' && (
                 <select
                   value={stateFilter}
                   onChange={(e) => setStateFilter(e.target.value)}
-                  className="rounded-lg border border-jm-border bg-jm-elevated px-2.5 py-1 text-xs"
+                  className="rounded-lg border border-jm-border bg-jm-elevated px-2.5 py-1.5 text-xs"
                 >
                   <option value="ALL">All 36 States &amp; UTs</option>
                   {INDIA_STATES_AND_UTS.map((s) => (
@@ -643,7 +669,8 @@ export default function CommandPortalPage() {
               )}
             </div>
           </div>
-          <div className="grid gap-2 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
+
+          <div className="grid gap-2.5 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
             {visibleDistricts.map((d) => {
               const distIncidentCount = incidents.filter((i) => i.district_code === d.districtCode).length;
               const isSelected = selectedDistrictDetail?.districtCode === d.districtCode;
@@ -652,7 +679,7 @@ export default function CommandPortalPage() {
                   key={d.districtCode}
                   type="button"
                   onClick={() => void inspectDistrict(d.districtCode, d.districtName, d.stateName)}
-                  className={`rounded-lg border px-3 py-2 text-left text-xs transition hover:border-jm-brand ${
+                  className={`rounded-xl border px-3.5 py-2.5 text-left text-xs transition hover:border-jm-brand ${
                     isSelected
                       ? 'border-jm-brand bg-jm-brand/10'
                       : 'border-jm-border bg-jm-elevated'
@@ -661,13 +688,13 @@ export default function CommandPortalPage() {
                   <div className="flex items-center justify-between gap-1">
                     <span className="font-semibold">{d.districtName}</span>
                     {distIncidentCount > 0 && (
-                      <span className="rounded bg-red-500/20 px-1.5 py-0.5 font-mono text-[10px] font-bold text-red-500">
-                        {distIncidentCount} active
+                      <span className="rounded-full bg-red-500/20 px-2 py-0.5 text-[10px] font-bold text-red-500">
+                        {distIncidentCount} alert
                       </span>
                     )}
                   </div>
-                  <div className="font-mono text-[10px] text-jm-muted">
-                    {d.stateName} · HOSP-{d.districtCode}
+                  <div className="mt-0.5 text-[11px] text-jm-muted">
+                    {d.stateName} · {d.districtCode}
                   </div>
                 </button>
               );
@@ -676,33 +703,70 @@ export default function CommandPortalPage() {
         </section>
       )}
 
-      {user && liveTracks.length > 0 && (
-        <section className="rounded-2xl border border-jm-border bg-jm-surface p-5">
-          <h2 className="mb-3 text-sm font-bold">
-            Live Recorded Locations (Where Alerts Came From &amp; Where Support Responds)
-          </h2>
-          <div className="grid gap-2 md:grid-cols-2 lg:grid-cols-3">
-            {liveTracks.slice(0, 12).map((t) => (
-              <div
-                key={t.id}
-                className="rounded-xl border border-jm-border bg-jm-elevated px-3 py-2 text-xs"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-mono text-[10px] font-bold text-jm-brand">{t.track_kind}</span>
-                  <span className="font-mono text-[10px] text-jm-muted">
-                    {new Date(t.captured_at).toLocaleTimeString()}
-                  </span>
+      {/* TAB 3: Live GPS Log & Ministry Bridge */}
+      {activeTab === 'GPS_MINISTRY' && user && (
+        <div className="space-y-5">
+          {gatewayStatus && (
+            <section className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-jm-border bg-jm-surface p-5 text-xs">
+              <div className="space-y-1">
+                <div className="text-sm font-bold text-jm-brand">
+                  Ministry of Health Live Records Sync ({gatewayStatus.fhirStandard})
                 </div>
-                <div className="mt-0.5 font-semibold">
-                  {t.full_name} {t.unit_code ? `(${t.unit_code})` : ''}
+                <div className="text-jm-muted">
+                  Live Verified Cases: <strong>{gatewayStatus.liveRecordsCount}</strong> · Sample Cases:{' '}
+                  <strong>{gatewayStatus.demoRecordsCount}</strong>
                 </div>
-                <div className="font-mono text-[11px] text-jm-muted">
-                  {t.latitude.toFixed(5)}, {t.longitude.toFixed(5)} · {t.district_code ?? t.user_role}
-                </div>
+                {syncNote && <div className="font-medium text-emerald-500">{syncNote}</div>}
               </div>
-            ))}
-          </div>
-        </section>
+              <button
+                type="button"
+                onClick={() => void triggerMinistrySync()}
+                className="rounded-lg bg-jm-brand px-3.5 py-2 text-xs font-semibold text-white"
+              >
+                Sync Live Records to Ministry
+              </button>
+            </section>
+          )}
+
+          <section className="rounded-2xl border border-jm-border bg-jm-surface p-5">
+            <h2 className="mb-3 text-sm font-bold">
+              Recorded GPS Locations (Where Alerts Came From &amp; Where Support Responds)
+            </h2>
+            {liveTracks.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-jm-border p-6 text-center text-xs text-jm-muted">
+                No live GPS pings recorded yet. Click <strong>Share My Live GPS</strong> above or trigger a Citizen SOS with location consent.
+              </div>
+            ) : (
+              <div className="grid gap-2.5 md:grid-cols-2 lg:grid-cols-3">
+                {liveTracks.slice(0, 18).map((t) => (
+                  <div
+                    key={t.id}
+                    className="rounded-xl border border-jm-border bg-jm-elevated px-3.5 py-2.5 text-xs"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-jm-brand">
+                        {t.track_kind === 'ALERT_ORIGIN'
+                          ? 'Alert Origin'
+                          : t.track_kind === 'CITIZEN_LIVE'
+                            ? 'Citizen Live GPS'
+                            : 'Support Unit GPS'}
+                      </span>
+                      <span className="text-[11px] text-jm-muted">
+                        {new Date(t.captured_at).toLocaleTimeString()}
+                      </span>
+                    </div>
+                    <div className="mt-1 font-semibold">
+                      {t.full_name} {t.unit_code ? `(${t.unit_code})` : ''}
+                    </div>
+                    <div className="font-mono text-[11px] text-jm-muted">
+                      {t.latitude.toFixed(5)}, {t.longitude.toFixed(5)} · {t.district_code ?? t.user_role}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        </div>
       )}
     </div>
   );

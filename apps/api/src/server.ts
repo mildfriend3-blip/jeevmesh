@@ -1163,6 +1163,19 @@ export async function buildApp(deps: AppDependencies): Promise<FastifyInstance> 
         u.role === 'DOCTOR' ||
         u.role === 'HEALTH_CENTRE' ||
         u.role === 'DISTRICT_HOSPITAL';
+      if (parsed.data.assignedResponderId) {
+        const pickedUser = await deps.db.query<{ district_code: string | null }>(
+          'SELECT district_code FROM users WHERE id = $1 AND tenant_id = $2',
+          [parsed.data.assignedResponderId, u.tenantId]
+        );
+        const pickedDist = pickedUser.rows[0]?.district_code;
+        if (current.district_code && pickedDist && pickedDist !== current.district_code) {
+          return reply.code(400).send({
+            error: 'CROSS_DISTRICT_DISPATCH_FORBIDDEN',
+            message: `Cannot assign support team from ${pickedDist} to an incident in ${current.district_code}. Pick a local team in ${current.district_code}.`,
+          });
+        }
+      }
       const nextResponder =
         parsed.data.assignedResponderId ??
         current.assigned_responder_id ??
@@ -1438,43 +1451,59 @@ export async function buildApp(deps: AppDependencies): Promise<FastifyInstance> 
           user_id: string;
           full_name: string;
           unit_code: string;
+          district_code: string | null;
           last_lat: number | null;
           last_lon: number | null;
         }>(
-          `SELECT u.id AS user_id, u.full_name, COALESCE(rs.unit_code, u.credential_id, 'UNIT') AS unit_code, rs.last_lat, rs.last_lon
+          `SELECT u.id AS user_id, u.full_name, COALESCE(rs.unit_code, u.credential_id, 'UNIT') AS unit_code,
+                  u.district_code, rs.last_lat, rs.last_lon
            FROM users u
            LEFT JOIN responder_status rs ON rs.user_id = u.id
            WHERE u.id = $1 AND u.tenant_id = $2`,
           [chosenId, u.tenantId]
         );
         if (picked.rows[0]) {
+          if (
+            current.district_code &&
+            picked.rows[0].district_code &&
+            picked.rows[0].district_code !== current.district_code
+          ) {
+            return reply.code(400).send({
+              error: 'CROSS_DISTRICT_DISPATCH_FORBIDDEN',
+              message: `Cannot dispatch ${picked.rows[0].unit_code} (${picked.rows[0].district_code}) to ${current.district_code}. Choose a local ${current.district_code} team.`,
+            });
+          }
           chosenName = picked.rows[0].full_name;
           chosenUnit = picked.rows[0].unit_code;
           originLat = originLat ?? picked.rows[0].last_lat;
           originLon = originLon ?? picked.rows[0].last_lon;
         }
       } else {
+        const roleRank: Record<string, number> = {
+          AMBULANCE_OPERATOR: 1,
+          HEALTH_WORKER: 2,
+          RESPONDER: 3,
+          DISTRICT_HOSPITAL: 4,
+          HEALTH_CENTRE: 5,
+        };
         const candidates = await deps.db.query<{
           user_id: string;
           full_name: string;
+          role: string;
           unit_code: string;
           last_lat: number | null;
           last_lon: number | null;
           district_code: string | null;
-          state_code: string | null;
         }>(
-          `SELECT rs.user_id, u.full_name, rs.unit_code, rs.last_lat, rs.last_lon, u.district_code, u.state_code
+          `SELECT rs.user_id, u.full_name, u.role, rs.unit_code, rs.last_lat, rs.last_lon, u.district_code
            FROM responder_status rs
            JOIN users u ON u.id = rs.user_id
            WHERE rs.tenant_id = $1 AND rs.available = TRUE
-             AND ($2::text IS NULL OR u.district_code = $2 OR u.state_code = $3)`,
-          [u.tenantId, current.district_code, current.state_code]
+             AND ($2::text IS NULL OR u.district_code = $2)`,
+          [u.tenantId, current.district_code]
         );
         if (candidates.rows.length > 0) {
           const sorted = [...candidates.rows].sort((a, b) => {
-            const aDistSame = a.district_code === current.district_code ? 0 : 1;
-            const bDistSame = b.district_code === current.district_code ? 0 : 1;
-            if (aDistSame !== bDistSame) return aDistSame - bDistSame;
             if (
               current.location_lat !== null &&
               current.location_lon !== null &&
@@ -1483,12 +1512,12 @@ export async function buildApp(deps: AppDependencies): Promise<FastifyInstance> 
               b.last_lat !== null &&
               b.last_lon !== null
             ) {
-              return (
+              const distDiff =
                 haversineKm(current.location_lat, current.location_lon, a.last_lat, a.last_lon) -
-                haversineKm(current.location_lat, current.location_lon, b.last_lat, b.last_lon)
-              );
+                haversineKm(current.location_lat, current.location_lon, b.last_lat, b.last_lon);
+              if (Math.abs(distDiff) > 0.5) return distDiff;
             }
-            return 0;
+            return (roleRank[a.role] ?? 9) - (roleRank[b.role] ?? 9);
           });
           const best = sorted[0]!;
           chosenId = best.user_id;
@@ -1591,13 +1620,33 @@ export async function buildApp(deps: AppDependencies): Promise<FastifyInstance> 
     { preHandler: requireCapability('responder:incidents:read') },
     async (req) => {
       const u = req.authUser!;
+      const q = req.query as { districtCode?: string };
       const geo = buildGeoSqlFilter(u, 'u', 2);
+      if (q.districtCode) {
+        const idx = 2 + geo.params.length;
+        const res = await deps.db.query(
+          `SELECT rs.*, u.full_name, u.email, u.role, u.state_code, u.district_code
+           FROM responder_status rs
+           JOIN users u ON u.id = rs.user_id
+           WHERE rs.tenant_id = $1 ${geo.clause} AND u.district_code = $${idx}
+           ORDER BY rs.available DESC, rs.unit_code ASC`,
+          [u.tenantId, ...geo.params, q.districtCode]
+        );
+        return { responders: res.rows };
+      }
+
       const res = await deps.db.query(
         `SELECT rs.*, u.full_name, u.email, u.role, u.state_code, u.district_code
          FROM responder_status rs
          JOIN users u ON u.id = rs.user_id
-         WHERE rs.tenant_id = $1 ${geo.clause}`,
-        [u.tenantId, ...geo.params]
+         WHERE rs.tenant_id = $1 ${geo.clause}
+           AND (
+             u.district_code IN (SELECT DISTINCT district_code FROM incidents WHERE tenant_id = $1 AND district_code IS NOT NULL)
+             OR u.district_code = $${2 + geo.params.length}
+           )
+         ORDER BY u.district_code ASC, rs.available DESC, rs.unit_code ASC
+         LIMIT 250`,
+        [u.tenantId, ...geo.params, u.districtCode ?? 'JH-RANCHI']
       );
       return { responders: res.rows };
     }

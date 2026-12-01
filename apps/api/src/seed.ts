@@ -291,6 +291,32 @@ export async function seedDemoData(db: DatabaseClient): Promise<void> {
     [responderId, ambulanceId, tenantId]
   );
 
+  // Provision local support teams in responder_status for ALL 791 districts (city/district-specific ambulances, health workers, PHCs & district hospitals)
+  await db.query(
+    `INSERT INTO responder_status (user_id, tenant_id, unit_code, available, last_lat, last_lon)
+     SELECT id, tenant_id, credential_id, TRUE,
+            CASE district_code
+              WHEN 'MH-PUNE' THEN 18.5284
+              WHEN 'DL-NEW-DELHI' THEN 28.6289
+              WHEN 'JH-DHANBAD' THEN 23.7998
+              WHEN 'JH-RANCHI' THEN 23.3520
+              ELSE NULL
+            END,
+            CASE district_code
+              WHEN 'MH-PUNE' THEN 73.8478
+              WHEN 'DL-NEW-DELHI' THEN 77.2190
+              WHEN 'JH-DHANBAD' THEN 86.4350
+              WHEN 'JH-RANCHI' THEN 85.3200
+              ELSE NULL
+            END
+     FROM users
+     WHERE tenant_id = $1
+       AND role IN ('AMBULANCE_OPERATOR', 'HEALTH_WORKER', 'DISTRICT_HOSPITAL', 'HEALTH_CENTRE')
+       AND credential_id IS NOT NULL
+     ON CONFLICT (user_id) DO NOTHING`,
+    [tenantId]
+  );
+
   await db.query(
     `INSERT INTO retention_policies (tenant_id, incident_days, sensor_summary_hours, audit_days)
      VALUES ($1, 365, 24, 730) ON CONFLICT (tenant_id) DO NOTHING`,
@@ -414,7 +440,9 @@ export async function seedDemoData(db: DatabaseClient): Promise<void> {
         ref112,
         inc.lat,
         inc.lon,
-        inc.lifecycle === 'OPEN' ? null : ambulanceId,
+        inc.lifecycle === 'OPEN'
+          ? null
+          : deterministicUuid(`AMBULANCE_OPERATOR:${inc.districtCode}`),
         createdAt,
         expiresAt,
       ]

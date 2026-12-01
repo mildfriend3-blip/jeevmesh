@@ -611,6 +611,17 @@ export default {
         if (!canTransitionLifecycleState(cur.lifecycle_state as IncidentLifecycleState, b.lifecycleState)) {
           return json(req, env, { error: 'INVALID_LIFECYCLE_TRANSITION' }, 409);
         }
+        if (b.assignedResponderId) {
+          const pickedUser = await env.DB.prepare('SELECT district_code FROM users WHERE id = ? AND tenant_id = ?')
+            .bind(b.assignedResponderId, u.tenantId)
+            .first<{ district_code: string | null }>();
+          if (cur.district_code && pickedUser?.district_code && pickedUser.district_code !== cur.district_code) {
+            return json(req, env, {
+              error: 'CROSS_DISTRICT_DISPATCH_FORBIDDEN',
+              message: `Cannot assign team from ${pickedUser.district_code} to an emergency in ${cur.district_code}. Pick a local team in ${cur.district_code}.`,
+            }, 400);
+          }
+        }
         const nextResp = (b.assignedResponderId ?? cur.assigned_responder_id ?? null) as string | null;
         const nextSev = String(b.severity ?? cur.severity);
         const nextVerify = String(b.alarmVerification ?? cur.alarm_verification ?? 'UNVERIFIED');
@@ -728,33 +739,44 @@ export default {
 
         if (chosenId) {
           const picked = await env.DB.prepare(
-            "SELECT u.id AS user_id, u.full_name, COALESCE(rs.unit_code, u.credential_id, 'UNIT') AS unit_code, rs.last_lat, rs.last_lon FROM users u LEFT JOIN responder_status rs ON rs.user_id = u.id WHERE u.id = ? AND u.tenant_id = ?"
+            "SELECT u.id AS user_id, u.full_name, COALESCE(rs.unit_code, u.credential_id, 'UNIT') AS unit_code, u.district_code, rs.last_lat, rs.last_lon FROM users u LEFT JOIN responder_status rs ON rs.user_id = u.id WHERE u.id = ? AND u.tenant_id = ?"
           )
             .bind(chosenId, u.tenantId)
             .first<Record<string, unknown>>();
           if (picked) {
+            if (cur.district_code && picked.district_code && picked.district_code !== cur.district_code) {
+              return json(req, env, {
+                error: 'CROSS_DISTRICT_DISPATCH_FORBIDDEN',
+                message: `Cannot dispatch ${picked.unit_code} (${picked.district_code}) to ${cur.district_code}. Choose a local ${cur.district_code} team.`,
+              }, 400);
+            }
             chosenName = String(picked.full_name);
             chosenUnit = String(picked.unit_code);
             originLat = originLat ?? (picked.last_lat !== null ? Number(picked.last_lat) : null);
             originLon = originLon ?? (picked.last_lon !== null ? Number(picked.last_lon) : null);
           }
         } else {
+          const roleRank: Record<string, number> = {
+            AMBULANCE_OPERATOR: 1,
+            HEALTH_WORKER: 2,
+            RESPONDER: 3,
+            DISTRICT_HOSPITAL: 4,
+            HEALTH_CENTRE: 5,
+          };
           const candidates = await env.DB.prepare(
-            'SELECT rs.user_id, u.full_name, rs.unit_code, rs.last_lat, rs.last_lon, u.district_code FROM responder_status rs JOIN users u ON u.id = rs.user_id WHERE rs.tenant_id = ? AND rs.available = 1 AND (? IS NULL OR u.district_code = ? OR u.state_code = ?)'
+            'SELECT rs.user_id, u.full_name, u.role, rs.unit_code, rs.last_lat, rs.last_lon, u.district_code FROM responder_status rs JOIN users u ON u.id = rs.user_id WHERE rs.tenant_id = ? AND rs.available = 1 AND (? IS NULL OR u.district_code = ?)'
           )
-            .bind(u.tenantId, cur.district_code ?? null, cur.district_code ?? null, cur.state_code ?? null)
+            .bind(u.tenantId, cur.district_code ?? null, cur.district_code ?? null)
             .all<Record<string, unknown>>();
           if (candidates.results.length > 0) {
             const tLat = cur.location_lat !== null ? Number(cur.location_lat) : null;
             const tLon = cur.location_lon !== null ? Number(cur.location_lon) : null;
             const sorted = [...candidates.results].sort((a, bRow) => {
-              const aSame = a.district_code === cur.district_code ? 0 : 1;
-              const bSame = bRow.district_code === cur.district_code ? 0 : 1;
-              if (aSame !== bSame) return aSame - bSame;
               if (tLat !== null && tLon !== null && a.last_lat !== null && a.last_lon !== null && bRow.last_lat !== null && bRow.last_lon !== null) {
-                return haversineKm(tLat, tLon, Number(a.last_lat), Number(a.last_lon)) - haversineKm(tLat, tLon, Number(bRow.last_lat), Number(bRow.last_lon));
+                const distDiff = haversineKm(tLat, tLon, Number(a.last_lat), Number(a.last_lon)) - haversineKm(tLat, tLon, Number(bRow.last_lat), Number(bRow.last_lon));
+                if (Math.abs(distDiff) > 0.5) return distDiff;
               }
-              return 0;
+              return (roleRank[String(a.role)] ?? 9) - (roleRank[String(bRow.role)] ?? 9);
             });
             const best = sorted[0]!;
             chosenId = String(best.user_id);
@@ -807,13 +829,31 @@ export default {
       if (path === '/api/v1/responders' && req.method === 'GET') {
         const u = await requireCap('responder:incidents:read');
         if (u instanceof Response) return u;
+        const distFilter = url.searchParams.get('districtCode');
         const g = geoClause(u, 'u');
+        if (distFilter) {
+          const rows = await env.DB.prepare(
+            `SELECT rs.*, u.full_name, u.email, u.role, u.state_code, u.district_code
+             FROM responder_status rs JOIN users u ON u.id = rs.user_id
+             WHERE rs.tenant_id = ? ${g.sql} AND u.district_code = ?
+             ORDER BY rs.available DESC, rs.unit_code ASC`
+          )
+            .bind(u.tenantId, ...g.params, distFilter)
+            .all();
+          return json(req, env, { responders: rows.results });
+        }
         const rows = await env.DB.prepare(
           `SELECT rs.*, u.full_name, u.email, u.role, u.state_code, u.district_code
            FROM responder_status rs JOIN users u ON u.id = rs.user_id
-           WHERE rs.tenant_id = ? ${g.sql}`
+           WHERE rs.tenant_id = ? ${g.sql}
+             AND (
+               u.district_code IN (SELECT DISTINCT district_code FROM incidents WHERE tenant_id = ? AND district_code IS NOT NULL)
+               OR u.district_code = ?
+             )
+           ORDER BY u.district_code ASC, rs.available DESC, rs.unit_code ASC
+           LIMIT 250`
         )
-          .bind(u.tenantId, ...g.params)
+          .bind(u.tenantId, ...g.params, u.tenantId, u.districtCode ?? 'JH-RANCHI')
           .all();
         return json(req, env, { responders: rows.results });
       }

@@ -441,5 +441,38 @@ describe('@jeevmesh/api India hierarchy, role-specific logins & ERSS-112', () =>
     const kinds = new Set((tracks.json().locations as Array<{ track_kind: string }>).map((l) => l.track_kind));
     assert.ok(kinds.has('ALERT_ORIGIN'));
     assert.ok(kinds.has('SUPPORT_UNIT'));
+
+    // 5. District-specific team enforcement: Ranchi unit CANNOT be assigned to Pune incident,
+    //    and auto-dispatch on Pune incident deploys Pune's local ambulance (AMB-MH-PUNE).
+    const allIncs = await app.inject({
+      method: 'GET',
+      url: '/api/v1/incidents',
+      headers: { authorization: `Bearer ${centralToken}` },
+    });
+    const puneInc = (allIncs.json().incidents as Array<{ id: string; district_code: string }>).find(
+      (i) => i.district_code === 'MH-PUNE'
+    );
+    assert.ok(puneInc);
+
+    const crossCityAssign = await app.inject({
+      method: 'PATCH',
+      url: `/api/v1/incidents/${puneInc.id}/status`,
+      headers: { authorization: `Bearer ${centralToken}` },
+      payload: {
+        lifecycleState: 'DISPATCHED',
+        assignedResponderId: '10000000-0000-4000-8000-000000000008', // Ranchi ambulance
+      },
+    });
+    assert.equal(crossCityAssign.statusCode, 400);
+    assert.equal(crossCityAssign.json().error, 'CROSS_DISTRICT_DISPATCH_FORBIDDEN');
+
+    const puneAutoDispatch = await app.inject({
+      method: 'POST',
+      url: `/api/v1/incidents/${puneInc.id}/dispatch-support`,
+      headers: { authorization: `Bearer ${centralToken}` },
+      payload: {},
+    });
+    assert.equal(puneAutoDispatch.statusCode, 200);
+    assert.equal(puneAutoDispatch.json().assignedUnitCode, 'AMB-MH-PUNE');
   });
 });
