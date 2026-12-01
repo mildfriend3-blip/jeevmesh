@@ -193,16 +193,48 @@ export async function seedDemoData(db: DatabaseClient): Promise<void> {
   }
 
   for (const dist of getAllDistrictEntries()) {
-    coreUsers.push({
-      id: deterministicUuid(`DISTRICT_HOSPITAL:${dist.districtCode}`),
-      email: `hosp.${dist.districtCode.toLowerCase()}@demo.jeevmesh.in`,
-      name: `District Hospital ${dist.districtName}`,
-      role: 'DISTRICT_HOSPITAL',
-      stateCode: dist.stateCode,
-      districtCode: dist.districtCode,
-      credentialId: `HOSP-${dist.districtCode}`,
-      facilityName: `District Hospital, ${dist.districtName} (${dist.stateName})`,
-    });
+    coreUsers.push(
+      {
+        id: deterministicUuid(`DISTRICT_HOSPITAL:${dist.districtCode}`),
+        email: `hosp.${dist.districtCode.toLowerCase()}@demo.jeevmesh.in`,
+        name: `District Hospital ${dist.districtName}`,
+        role: 'DISTRICT_HOSPITAL',
+        stateCode: dist.stateCode,
+        districtCode: dist.districtCode,
+        credentialId: `HOSP-${dist.districtCode}`,
+        facilityName: `District Hospital, ${dist.districtName} (${dist.stateName})`,
+      },
+      {
+        id: deterministicUuid(`HEALTH_CENTRE:${dist.districtCode}`),
+        email: `phc.${dist.districtCode.toLowerCase()}@demo.jeevmesh.in`,
+        name: `Health Centre (PHC/CHC) ${dist.districtName}`,
+        role: 'HEALTH_CENTRE',
+        stateCode: dist.stateCode,
+        districtCode: dist.districtCode,
+        credentialId: `PHC-${dist.districtCode}`,
+        facilityName: `Primary Health Centre, ${dist.districtName} (${dist.stateName})`,
+      },
+      {
+        id: deterministicUuid(`HEALTH_WORKER:${dist.districtCode}`),
+        email: `hw.${dist.districtCode.toLowerCase()}@demo.jeevmesh.in`,
+        name: `ASHA / Health Worker (${dist.districtName})`,
+        role: 'HEALTH_WORKER',
+        stateCode: dist.stateCode,
+        districtCode: dist.districtCode,
+        credentialId: `HW-${dist.districtCode}`,
+        facilityName: `First-Aid & ASHA Post, ${dist.districtName} (${dist.stateName})`,
+      },
+      {
+        id: deterministicUuid(`AMBULANCE_OPERATOR:${dist.districtCode}`),
+        email: `amb.${dist.districtCode.toLowerCase()}@demo.jeevmesh.in`,
+        name: `112 Ambulance Unit (${dist.districtName})`,
+        role: 'AMBULANCE_OPERATOR',
+        stateCode: dist.stateCode,
+        districtCode: dist.districtCode,
+        credentialId: `AMB-${dist.districtCode}`,
+        facilityName: `ERSS-112 Ambulance Fleet, ${dist.districtName} (${dist.stateName})`,
+      }
+    );
   }
 
   for (let i = 0; i < coreUsers.length; i += 200) {

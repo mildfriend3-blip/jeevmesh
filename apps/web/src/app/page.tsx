@@ -125,9 +125,9 @@ export default function HomePage() {
     if (nextRole === 'CENTRAL_MINISTRY') setCredentialId('MOHFW-CENTRAL-IN');
     else if (nextRole === 'STATE_MINISTRY') setCredentialId(`STATE-${stCode}`);
     else if (nextRole === 'DISTRICT_HOSPITAL') setCredentialId(`HOSP-${distCode}`);
-    else if (nextRole === 'HEALTH_CENTRE') setCredentialId('PHC-JH-RANCHI-01');
-    else if (nextRole === 'AMBULANCE_OPERATOR') setCredentialId('AMB-112-JH-09');
-    else setCredentialId('HW-JH-RANCHI-01');
+    else if (nextRole === 'HEALTH_CENTRE') setCredentialId(`PHC-${distCode}`);
+    else if (nextRole === 'AMBULANCE_OPERATOR') setCredentialId(`AMB-${distCode}`);
+    else setCredentialId(`HW-${distCode}`);
   }
 
   async function handleRequestOtp(e: React.FormEvent) {
@@ -537,7 +537,7 @@ export default function HomePage() {
                     <option value="HEALTH_WORKER">Trained Health Worker / First-Aid Responder</option>
                   </select>
 
-                  {(portalRole === 'DISTRICT_HOSPITAL' || portalRole === 'STATE_MINISTRY') && (
+                  {portalRole !== 'CENTRAL_MINISTRY' && (
                     <div className="grid gap-2 sm:grid-cols-2">
                       <select
                         value={portalState}
@@ -558,7 +558,7 @@ export default function HomePage() {
                         ))}
                       </select>
 
-                      {portalRole === 'DISTRICT_HOSPITAL' && (
+                      {portalRole !== 'STATE_MINISTRY' && (
                         <select
                           value={portalDistrict}
                           onChange={(e) => {

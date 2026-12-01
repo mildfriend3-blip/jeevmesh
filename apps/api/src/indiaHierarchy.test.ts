@@ -40,18 +40,34 @@ describe('@jeevmesh/api India hierarchy, role-specific logins & ERSS-112', () =>
     assert.equal(body.totalUnionTerritories, 8);
     assert.ok(body.totalDistricts >= 780);
 
-    // Spot-check logins across distant states/UTs (Jharkhand, Maharashtra, Ladakh, Kerala)
-    for (const cred of ['HOSP-JH-RANCHI', 'HOSP-MH-PUNE', 'HOSP-LA-LEH', 'HOSP-KL-ERNAKULAM']) {
-      const r = await app.inject({
-        method: 'POST',
-        url: '/api/v1/auth/portal/login',
-        payload: {
-          role: 'DISTRICT_HOSPITAL',
-          credentialId: cred,
-          password: 'JeevMeshDemo!2026',
-        },
-      });
-      assert.equal(r.statusCode, 200, `Expected 200 for ${cred}`);
+    // Ensure every single district has all 4 district-level roles + all 36 States/UTs have STATE_MINISTRY
+    for (const role of ['DISTRICT_HOSPITAL', 'HEALTH_CENTRE', 'HEALTH_WORKER', 'AMBULANCE_OPERATOR']) {
+      const cnt = await db.query<{ c: string }>('SELECT COUNT(*)::text AS c FROM users WHERE role = $1', [role]);
+      assert.ok(Number(cnt.rows[0]?.c ?? 0) >= body.totalDistricts, `Missing users for role ${role}`);
+    }
+    const stCnt = await db.query<{ c: string }>("SELECT COUNT(*)::text AS c FROM users WHERE role = 'STATE_MINISTRY'");
+    assert.equal(Number(stCnt.rows[0]?.c ?? 0), 36);
+
+    // Spot-check logins across distant states/UTs (Jharkhand, Maharashtra, Ladakh, Kerala, Tamil Nadu)
+    for (const distCode of ['JH-RANCHI', 'MH-PUNE', 'LA-LEH', 'KL-ERNAKULAM', 'TN-CHENNAI']) {
+      for (const [role, prefix] of [
+        ['DISTRICT_HOSPITAL', 'HOSP'],
+        ['HEALTH_CENTRE', 'PHC'],
+        ['HEALTH_WORKER', 'HW'],
+        ['AMBULANCE_OPERATOR', 'AMB'],
+      ] as const) {
+        const cred = `${prefix}-${distCode}`;
+        const r = await app.inject({
+          method: 'POST',
+          url: '/api/v1/auth/portal/login',
+          payload: {
+            role,
+            credentialId: cred,
+            password: 'JeevMeshDemo!2026',
+          },
+        });
+        assert.equal(r.statusCode, 200, `Expected 200 for ${role} ${cred}`);
+      }
     }
 
     for (const stCred of ['STATE-JH', 'STATE-MH', 'STATE-DL', 'STATE-TN']) {
