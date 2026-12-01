@@ -1,0 +1,5 @@
+User-agent: *
+Allow: /
+Disallow: /_next/
+
+Sitemap: https://jeevmesh-web.mildfriend3-actionproof.workers.dev/sitemap.xml

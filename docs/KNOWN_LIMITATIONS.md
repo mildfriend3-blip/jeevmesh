@@ -17,3 +17,22 @@ To maintain strict engineering honesty, the following boundaries apply to the cu
    - Production UIDAI/ABDM eKYC keys, live National Medical Commission API credentials, and state ERSS-112 PSAP gateway credentials are not included. Without `ERSS_112_GATEWAY_URL`, 112 dispatches run in explicit `DISPATCHED_112_SANDBOX` mode alongside direct `tel:112` cellular dialing fallback.
 7. **District Count Coverage:**
    - India's district count fluctuates between ~785 and ~800 as states notify new administrative districts; `indiaJurisdictions.ts` includes all 28 States, 8 Union Territories, and 790 seeded districts with dynamic extensibility in PostgreSQL.
+
+8. **Demonstration Deployment Posture:**
+   - The live Cloudflare deployment runs on synthetic data. The demo credentials published
+     in the README are real logins on that deployment, including a national-scope
+     `CENTRAL_MINISTRY` account; anyone who reads the repository can sign in. That is
+     acceptable only because no real citizen, patient or Aadhaar data is present.
+   - ERSS-112 runs in `SANDBOX_SIMULATED` mode. No dispatch reaches a real PSAP.
+   - The citizen Aadhaar/ABHA OTP has no SMS gateway behind it. On a deployment with
+     `ALLOW_SANDBOX_OTP_RETURN=true` the code is returned in the API response so the demo
+     can be walked through; on any other deployment the code is generated and stored
+     server-side with no delivery path, so citizen OTP sign-in is unavailable.
+9. **Single-Region, Per-Isolate Controls:**
+   - The API's rate limiter and its in-memory buckets are per Worker isolate, not global.
+     A distributed attempt is only slowed by the WAF rule, and the Worker holds no
+     cross-request state beyond D1.
+10. **Two API Implementations:**
+   - `apps/api` (Fastify + PostgreSQL/PGlite) and `apps/cf-api` (Workers + D1) implement
+     the same contract separately. The Worker is the deployed one; the Fastify API is the
+     local/self-hosted path, and a change in one does not automatically reach the other.

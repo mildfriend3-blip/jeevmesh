@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+
+      - name: Install
+        run: npm ci --no-audit --no-fund
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Test the library packages and the Worker
+        # apps/api runs PGlite (Postgres in WASM) and wants ~4 GB; it is the
+        # memory-hungry tail and is run separately below.
+        run: npm run test:lib
+
+      - name: Test the Fastify API
+        run: npm run test -w @jeevmesh/api
+
+      - name: Build the Cloudflare web export
+        # Fails if the bundle does not carry the API origin.
+        run: npm run build:cf:api && npm run build:cf:web

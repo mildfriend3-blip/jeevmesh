@@ -1,7 +1,12 @@
 import type { JurisdictionLevel, UserRole } from '@jeevmesh/shared';
 
-export const API_BASE =
-  process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000';
+/**
+ * The API origin. In a Cloudflare static export this is baked in at build time
+ * (see scripts/build-cf-deployments.mjs); locally it defaults to the dev API.
+ */
+const RAW_API_BASE = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000';
+export const API_BASE = RAW_API_BASE.replace(/\/+$/, '');
+export const API_IS_LOCALHOST = /^http:\/\/(localhost|127\.0\.0\.1)(:|$)/.test(API_BASE);
 
 export interface AuthUser {
   id: string;
@@ -28,6 +33,33 @@ export class OfflineTransportError extends Error {
     super(message);
     this.name = 'OfflineTransportError';
   }
+}
+
+export class UnauthenticatedError extends Error {
+  constructor(message = 'Session expired or invalid') {
+    super(message);
+    this.name = 'UnauthenticatedError';
+  }
+}
+
+/** Decode a JWT payload without verifying it -- the server is the authority. */
+export function readTokenExpiry(token: string | null): number | null {
+  if (!token) return null;
+  const payload = token.split('.')[1];
+  if (!payload) return null;
+  try {
+    const json = atob(payload.replace(/-/g, '+').replace(/_/g, '/'));
+    const claims = JSON.parse(json) as { exp?: number };
+    return typeof claims.exp === 'number' ? claims.exp * 1000 : null;
+  } catch {
+    return null;
+  }
+}
+
+export function isTokenExpired(token: string | null, skewMs = 5_000): boolean {
+  const exp = readTokenExpiry(token);
+  if (exp === null) return true;
+  return Date.now() + skewMs >= exp;
 }
 
 export async function apiRequest<T>(path: string, opts: ApiOptions = {}): Promise<T> {
@@ -61,7 +93,16 @@ export async function apiRequest<T>(path: string, opts: ApiOptions = {}): Promis
 
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error((data as { message?: string; error?: string }).message ?? `HTTP ${res.status}`);
+    const message = (data as { message?: string }).message ?? `HTTP ${res.status}`;
+    if (res.status === 401) {
+      // One place decides what an expired session means, so the UI cannot sit
+      // on a dead token and keep showing 401s for every action.
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('jeevmesh:unauthorized'));
+      }
+      throw new UnauthenticatedError(message);
+    }
+    throw new Error(message);
   }
   return data as T;
 }

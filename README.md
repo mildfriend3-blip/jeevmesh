@@ -2,11 +2,28 @@
 
 **Local Response. Connected Care. Even Offline.**
 
+[![Live site](https://img.shields.io/badge/live%20site-visit-5980A6)](https://jeevmesh-web.mildfriend3-actionproof.workers.dev)
+[![API health](https://img.shields.io/badge/API-health-1B6B3A)](https://jeevmesh-api.mildfriend3-actionproof.workers.dev/health)
+[![CI](https://github.com/mildfriend3-blip/jeevmesh/actions/workflows/ci.yml/badge.svg)](https://github.com/mildfriend3-blip/jeevmesh/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
 ## Live Cloudflare Deployment
 
-- **Live Web Platform (All 5 Portals):** https://jeevmesh-web.mildfriend3-actionproof.workers.dev
-- **Live Backend API + D1 Database:** https://jeevmesh-api.mildfriend3-actionproof.workers.dev
-- **API Health Check:** https://jeevmesh-api.mildfriend3-actionproof.workers.dev/health
+| What | Where |
+|---|---|
+| **Web platform (all five portals)** | <https://jeevmesh-web.mildfriend3-actionproof.workers.dev> |
+| **Backend API + D1 database** | <https://jeevmesh-api.mildfriend3-actionproof.workers.dev> |
+| **API health check** | <https://jeevmesh-api.mildfriend3-actionproof.workers.dev/health> |
+| **Source** | <https://github.com/mildfriend3-blip/jeevmesh> |
+
+The site and the API are two separate Workers: the web app is a static export that
+talks to the API over CORS, and the API's allow-list names the web origin. Both are
+built and deployed by one command — see [Deploying](#deploying-to-cloudflare).
+
+> **This is a demonstration deployment.** Every record is synthetic, no government
+> gateway is connected (ERSS-112 runs in sandbox mode), and the demo credentials below
+> are public by design. It holds no real citizen, patient or Aadhaar data, and it is
+> not a substitute for calling 112.
 
 > *Working Name Notice:* "JeevMesh" is a working product name pending independent trademark and domain availability checks prior to commercial release.
 
@@ -26,10 +43,38 @@ JeevMesh is an offline-first emergency response, ERSS-112 connected, and privacy
 ```bash
 cp .env.example .env
 npm install
-npm test
+npm test          # 18 tests across the four library packages
 npm run dev:api   # http://127.0.0.1:4000 (embedded Postgres via PGlite)
 npm run dev:web   # http://localhost:3000
 ```
+
+The API workspace (`apps/api`) runs PGlite, which is PostgreSQL compiled to WebAssembly:
+it needs roughly 4 GB of RAM to run its suite, so `npm test` runs the four library
+packages and the API suite is the slow, memory-hungry tail. On a small machine, run
+`npm test -w @jeevmesh/shared` and friends individually.
+
+## Deploying to Cloudflare
+
+```bash
+# one-time: signing keys live in Worker secrets, never in the repo
+node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))"
+npx wrangler secret put JWT_ACCESS_SECRET --name jeevmesh-api
+npx wrangler secret put IDENTITY_PEPPER  --name jeevmesh-api
+
+# build both Workers, then deploy
+npm run build:cf
+CLOUDFLARE_API_TOKEN=... npm run deploy:cf
+```
+
+`npm run build:cf` builds the API bundle and the web static export **with the API
+origin baked in**, and fails if the bundle does not contain it — a static export built
+without `NEXT_PUBLIC_API_URL` would call `http://localhost:4000` from the public
+internet. Full detail, including the WAF rate-limit rule that backs up the in-Worker
+limiter, is in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+
+The API returns `authMode: MISCONFIGURED_NO_JWT_SECRET` on `/health` and refuses every
+authenticated request if the signing secret is missing. That is deliberate: a default
+secret in a public repository is a signing key anyone can read.
 
 ## Role-Specific Login IDs & Passwords (All India)
 

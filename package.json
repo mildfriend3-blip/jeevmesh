@@ -2,7 +2,7 @@
   "name": "jeevmesh",
   "version": "0.1.0",
   "private": true,
-  "description": "JeevMesh — Local Response. Connected Care. Even Offline.",
+  "description": "JeevMesh \u2014 Local Response. Connected Care. Even Offline.",
   "workspaces": [
     "packages/*",
     "apps/api",
@@ -11,10 +11,15 @@
   ],
   "scripts": {
     "build": "npm run build -w @jeevmesh/shared && npm run build -w @jeevmesh/offline-engine && npm run build -w @jeevmesh/mesh-protocol && npm run build -w @jeevmesh/edge-ai && npm run build -w @jeevmesh/api && npm run build -w @jeevmesh/web",
-    "test": "npm run test -w @jeevmesh/shared && npm run test -w @jeevmesh/offline-engine && npm run test -w @jeevmesh/mesh-protocol && npm run test -w @jeevmesh/edge-ai && npm run test -w @jeevmesh/api",
+    "test": "npm run test -w @jeevmesh/shared && npm run test -w @jeevmesh/offline-engine && npm run test -w @jeevmesh/mesh-protocol && npm run test -w @jeevmesh/edge-ai && npm run test -w @jeevmesh/cf-api && npm run test -w @jeevmesh/api",
     "typecheck": "npm run typecheck -w @jeevmesh/shared && npm run typecheck -w @jeevmesh/offline-engine && npm run typecheck -w @jeevmesh/mesh-protocol && npm run typecheck -w @jeevmesh/edge-ai && npm run typecheck -w @jeevmesh/api && npm run typecheck -w @jeevmesh/web",
     "dev:api": "npm run dev -w @jeevmesh/api",
-    "dev:web": "npm run dev -w @jeevmesh/web"
+    "dev:web": "npm run dev -w @jeevmesh/web",
+    "build:cf:api": "node scripts/build-cf-deployments.mjs api",
+    "build:cf:web": "node scripts/build-cf-deployments.mjs web",
+    "build:cf": "npm run build -w @jeevmesh/shared && npm run build:cf:api && npm run build:cf:web",
+    "deploy:cf": "node scripts/deploy-cf.mjs",
+    "test:lib": "npm run test -w @jeevmesh/shared && npm run test -w @jeevmesh/offline-engine && npm run test -w @jeevmesh/mesh-protocol && npm run test -w @jeevmesh/edge-ai && npm run test -w @jeevmesh/cf-api"
   },
   "engines": {
     "node": ">=20.0.0"

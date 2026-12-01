@@ -7,7 +7,7 @@
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "dev": "tsc -p tsconfig.json && node dist/index.js",
-    "test": "tsc -p tsconfig.json && node --test dist/**/*.test.js"
+    "test": "tsc -p tsconfig.json && node --test dist"
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.2.17",

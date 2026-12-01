@@ -9,6 +9,7 @@ import {
   type Capability,
   type IncidentLifecycleState,
   type UserRole,
+  USER_ROLES,
 } from '@jeevmesh/shared';
 
 interface D1PreparedStatement {
@@ -25,11 +26,113 @@ interface D1Database {
 export interface Env {
   DB: D1Database;
   JWT_ACCESS_SECRET?: string;
+  IDENTITY_PEPPER?: string;
   CORS_ORIGIN?: string;
   ERSS_112_GATEWAY_URL?: string;
   MOHFW_GATEWAY_URL?: string;
   MOHFW_API_KEY?: string;
   APP_STAGE?: string;
+  /** Explicit opt-in for returning a sandbox OTP in the API response. Demo only. */
+  ALLOW_SANDBOX_OTP_RETURN?: string;
+  /** Set to 'false' to disable the built-in per-isolate rate limiter. */
+  RATE_LIMIT_ENABLED?: string;
+}
+
+const MIN_SECRET_LENGTH = 32;
+
+/**
+ * The JWT signing key. There is deliberately no fallback: a default secret in a
+ * public repository is a signing key that anyone can read, which turns every
+ * role in the system into a forgeable claim.
+ */
+function jwtSecretOf(env: Env): string {
+  const secret = (env.JWT_ACCESS_SECRET ?? '').trim();
+  if (secret.length < MIN_SECRET_LENGTH) {
+    throw new ConfigError(
+      `JWT_ACCESS_SECRET is missing or shorter than ${MIN_SECRET_LENGTH} characters. ` +
+        'Set it with: wrangler secret put JWT_ACCESS_SECRET'
+    );
+  }
+  return secret;
+}
+
+/** Pepper for the Aadhaar/ABHA identifier hash. Kept separate from the signing key. */
+function identityPepperOf(env: Env): string {
+  const pepper = (env.IDENTITY_PEPPER ?? '').trim();
+  return pepper.length >= MIN_SECRET_LENGTH ? pepper : jwtSecretOf(env);
+}
+
+export class ConfigError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ConfigError';
+  }
+}
+
+/** Length-independent, data-independent comparison. */
+function constantTimeEqual(a: string, b: string): boolean {
+  const len = Math.max(a.length, b.length);
+  let diff = a.length ^ b.length;
+  for (let i = 0; i < len; i++) {
+    diff |= (a.charCodeAt(i) || 0) ^ (b.charCodeAt(i) || 0);
+  }
+  return diff === 0;
+}
+
+/**
+ * Sliding-window limiter, per isolate.
+ *
+ * Workers scale out, so this is a floor rather than a ceiling: it stops a single
+ * client hammering one isolate, not a distributed credential-stuffing run. The
+ * WAF rate-limiting rule in DEPLOYMENT.md is the other half of that control, and
+ * the docs say so instead of implying this is complete.
+ */
+const RATE_LIMIT_WINDOW_MS = 60_000;
+const RATE_LIMITS: Record<string, number> = { auth: 20, write: 120, read: 600 };
+const rateBuckets = new Map<string, number[]>();
+
+function rateLimitClass(path: string, method: string): keyof typeof RATE_LIMITS {
+  if (path.startsWith('/api/v1/auth/')) return 'auth';
+  return method === 'GET' ? 'read' : 'write';
+}
+
+function clientKey(req: Request, cls: string): string {
+  const ip =
+    req.headers.get('CF-Connecting-IP') ??
+    req.headers.get('X-Forwarded-For')?.split(',')[0]?.trim() ??
+    'unknown';
+  return `${cls}:${ip}`;
+}
+
+function checkRateLimit(req: Request, env: Env, path: string, method: string): Response | null {
+  if ((env.RATE_LIMIT_ENABLED ?? 'true') === 'false') return null;
+  const cls = rateLimitClass(path, method);
+  const limit = RATE_LIMITS[cls]!;
+  const key = clientKey(req, cls);
+  const now = Date.now();
+  const hits = (rateBuckets.get(key) ?? []).filter((t) => now - t < RATE_LIMIT_WINDOW_MS);
+  hits.push(now);
+  rateBuckets.set(key, hits);
+  if (rateBuckets.size > 10_000) {
+    for (const [k, v] of rateBuckets) {
+      if (!v.some((t) => now - t < RATE_LIMIT_WINDOW_MS)) rateBuckets.delete(k);
+    }
+  }
+  if (hits.length > limit) {
+    const retryAfter = Math.ceil((RATE_LIMIT_WINDOW_MS - (now - hits[0]!)) / 1000);
+    return new Response(
+      JSON.stringify({ error: 'RATE_LIMITED', message: 'Too many requests; slow down.' }),
+      {
+        status: 429,
+        headers: {
+          'Content-Type': 'application/json',
+          'Retry-After': String(Math.max(retryAfter, 1)),
+          ...corsHeaders(req, env),
+        },
+      }
+    );
+  }
+  return null;
 }
 
 interface TokenClaims {
@@ -113,27 +216,74 @@ async function verifyJwt(token: string, secret: string): Promise<TokenClaims> {
   const parts = token.split('.');
   if (parts.length !== 3) throw new Error('Malformed JWT');
   const [h, p, s] = parts as [string, string, string];
+
+  const header = JSON.parse(unB64Url(h)) as { alg?: string; typ?: string };
+  if (header.alg !== 'HS256') throw new Error('Unsupported algorithm');
+
   const key = await crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   const expectedSig = b64Url(new Uint8Array(await crypto.subtle.sign('HMAC', key, enc.encode(`${h}.${p}`))));
-  if (expectedSig !== s) throw new Error('Invalid signature');
+  if (!constantTimeEqual(expectedSig, s)) throw new Error('Invalid signature');
+
   const claims = JSON.parse(unB64Url(p)) as TokenClaims;
-  if (Math.floor(Date.now() / 1000) >= claims.exp) throw new Error('Token expired');
+  if (typeof claims.exp !== 'number' || Math.floor(Date.now() / 1000) >= claims.exp) {
+    throw new Error('Token expired');
+  }
+  // A claim naming a role the RBAC table does not know is forged or stale, and
+  // would otherwise flow straight into the geo and capability helpers.
+  if (!Object.prototype.hasOwnProperty.call(KNOWN_ROLES, String(claims.role))) {
+    throw new Error('Unknown role');
+  }
   return claims;
 }
 
+/**
+ * Role names the RBAC table knows about -- a claim naming anything else is forged
+ * or stale. Derived from the shared union so it cannot drift when a role is added.
+ */
+const KNOWN_ROLES: Record<string, true> = Object.fromEntries(
+  USER_ROLES.map((r) => [r, true as const])
+);
+
+function allowedOrigins(env: Env): string[] {
+  return (env.CORS_ORIGIN ?? '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+/**
+ * CORS headers for a response.
+ *
+ * Two rules that matter: never answer with the literal origin `null` (sandboxed
+ * frames and `data:` URLs send that, so echoing it hands them a working
+ * cross-origin grant), and never pair `Access-Control-Allow-Origin: *` with
+ * `Allow-Credentials`. When the origin is not allow-listed the header is simply
+ * omitted, which is what makes the browser refuse the response.
+ */
 function corsHeaders(req: Request, env: Env): Record<string, string> {
-  const origin = req.headers.get('Origin') ?? '*';
-  const allowed = env.CORS_ORIGIN ?? '*';
-  const allowOrigin = allowed === '*' ? origin : allowed.split(',').map((s) => s.trim()).includes(origin) ? origin : 'null';
-  return {
-    'Access-Control-Allow-Origin': allowOrigin,
-    'Access-Control-Allow-Credentials': 'true',
+  const headers: Record<string, string> = {
     'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-JeevMesh-CSRF',
+    'Access-Control-Max-Age': '600',
+    Vary: 'Origin',
     'X-Content-Type-Options': 'nosniff',
     'X-Frame-Options': 'DENY',
     'Referrer-Policy': 'no-referrer',
+    'Permissions-Policy': 'geolocation=(self), microphone=(self), camera=()',
+    'Cross-Origin-Resource-Policy': 'same-site',
   };
+
+  const origin = req.headers.get('Origin');
+  const allowList = allowedOrigins(env);
+  if (!origin || origin === 'null') return headers;
+
+  const permitted =
+    allowList.length === 0 ? false : allowList.includes(origin) || allowList.includes('*');
+  if (!permitted) return headers;
+
+  headers['Access-Control-Allow-Origin'] = origin;
+  if (origin !== '*') headers['Access-Control-Allow-Credentials'] = 'true';
+  return headers;
 }
 
 function json(req: Request, env: Env, data: unknown, status = 200): Response {
@@ -174,7 +324,35 @@ export default {
 
     const url = new URL(req.url);
     const path = url.pathname;
-    const jwtSecret = env.JWT_ACCESS_SECRET ?? 'jeevmesh-cf-worker-staging-secret-rotate-via-secrets';
+
+    if (!path.startsWith('/health')) {
+      const limited = checkRateLimit(req, env, path, req.method);
+      if (limited) return limited;
+    }
+
+    // Fail closed on a missing signing key -- but keep /health reachable, because
+    // /health is how an operator finds out that the key is missing.
+    let jwtSecret: string;
+    let secretError: string | null = null;
+    try {
+      jwtSecret = jwtSecretOf(env);
+    } catch (err) {
+      jwtSecret = '';
+      secretError = err instanceof Error ? err.message : 'JWT_ACCESS_SECRET is not configured';
+      if (!path.startsWith('/health')) {
+        return json(
+          req,
+          env,
+          {
+            error: 'SERVER_MISCONFIGURED',
+            message:
+              'Authentication is not configured on this deployment. Set JWT_ACCESS_SECRET ' +
+              '(wrangler secret put JWT_ACCESS_SECRET) and redeploy.',
+          },
+          503
+        );
+      }
+    }
 
     async function auth(): Promise<TokenClaims | Response> {
       const hdr = req.headers.get('Authorization');
@@ -251,6 +429,9 @@ export default {
           runtime: 'cloudflare-workers-d1',
           erss112Mode: env.ERSS_112_GATEWAY_URL ? 'LIVE_GATEWAY' : 'SANDBOX_SIMULATED',
           mohfwGateway: env.MOHFW_GATEWAY_URL ? 'LIVE_CONFIGURED' : 'LIVE_DATABASE_ONLY_AWAITING_GOV_CREDENTIALS',
+          authMode: secretError ? 'MISCONFIGURED_NO_JWT_SECRET' : 'CONFIGURED',
+          sandboxOtpInResponse: (env.ALLOW_SANDBOX_OTP_RETURN ?? 'false') === 'true',
+          rateLimitEnabled: (env.RATE_LIMIT_ENABLED ?? 'true') !== 'false',
           timestamp: new Date().toISOString(),
         });
       }
@@ -272,7 +453,14 @@ export default {
       }
 
       if (path === '/api/v1/auth/register' && req.method === 'POST') {
-        const body = (await req.json()) as { email?: string; password?: string; fullName?: string; role?: string };
+        const body = (await req.json()) as {
+          email?: string;
+          password?: string;
+          fullName?: string;
+          role?: string;
+          stateCode?: string;
+          districtCode?: string;
+        };
         if (body.role && body.role !== 'CITIZEN') {
           return json(req, env, { error: 'ROLE_RESTRICTED', message: 'Public registration is restricted to CITIZEN.' }, 403);
         }
@@ -283,16 +471,35 @@ export default {
         const existing = await env.DB.prepare('SELECT id FROM users WHERE email = ?').bind(email).first();
         if (existing) return json(req, env, { error: 'EMAIL_EXISTS', message: 'Account already exists' }, 409);
 
+        // A citizen registering from Kerala was previously filed under Jharkhand.
+        const stateCode = (body.stateCode ?? '').trim().toUpperCase() || 'JH';
+        const districtCode = (body.districtCode ?? '').trim().toUpperCase() || `${stateCode}-RANCHI`;
+        const state = INDIA_STATES_AND_UTS.find((x) => x.code === stateCode);
+        if (!state) {
+          return json(req, env, { error: 'VALIDATION_ERROR', message: `Unknown state code '${stateCode}'` }, 400);
+        }
+        if (!state.districts.includes(districtCode)) {
+          return json(req, env, { error: 'VALIDATION_ERROR', message: `District '${districtCode}' is not in ${state.name}` }, 400);
+        }
+
         const id = crypto.randomUUID();
         const pwHash = await hashPasswordWorker(body.password);
         await env.DB.prepare(
           `INSERT INTO users (id, tenant_id, email, password_hash, full_name, role, state_code, district_code)
-           VALUES (?, 'india-health-grid', ?, ?, ?, 'CITIZEN', 'JH', 'JH-RANCHI')`
+           VALUES (?, 'india-health-grid', ?, ?, ?, 'CITIZEN', ?, ?)`
         )
-          .bind(id, email, pwHash, body.fullName.trim())
+          .bind(id, email, pwHash, body.fullName.trim(), stateCode, districtCode)
           .run();
         await audit('india-health-grid', id, 'CITIZEN', 'USER_REGISTERED', 'user', id);
-        return json(req, env, await sessionForUser({ id, email, full_name: body.fullName.trim(), role: 'CITIZEN', tenant_id: 'india-health-grid', state_code: 'JH', district_code: 'JH-RANCHI' }), 201);
+        return json(req, env, await sessionForUser({
+          id,
+          email,
+          full_name: body.fullName.trim(),
+          role: 'CITIZEN',
+          tenant_id: 'india-health-grid',
+          state_code: stateCode,
+          district_code: districtCode,
+        }), 201);
       }
 
       if (path === '/api/v1/auth/citizen/otp/request' && req.method === 'POST') {
@@ -301,7 +508,7 @@ export default {
         if ((body.idType !== 'AADHAAR' && body.idType !== 'ABHA') || (clean.length !== 12 && clean.length !== 14)) {
           return json(req, env, { error: 'VALIDATION_ERROR', message: 'Enter valid 12-digit Aadhaar or 14-digit ABHA ID' }, 400);
         }
-        const idHash = await sha256Hex(`${jwtSecret}:${clean}`);
+        const idHash = await sha256Hex(`${identityPepperOf(env)}:${clean}`);
         const masked = body.idType === 'AADHAAR' ? `XXXX-XXXX-${clean.slice(-4)}` : `ABHA-XXXX-${clean.slice(-4)}`;
         const otp = String(100000 + (crypto.getRandomValues(new Uint32Array(1))[0]! % 900000));
         const otpHash = await sha256Hex(otp);
@@ -313,13 +520,20 @@ export default {
         )
           .bind(chId, body.idType, idHash, masked, otpHash, body.stateCode ?? 'JH', body.districtCode ?? 'JH-RANCHI', body.fullName ?? null, exp)
           .run();
+        // Returning the OTP in the response means anyone who can reach this
+        // endpoint can sign in as any citizen. It is off unless a deployment
+        // explicitly opts in, and the response says which mode it is in.
+        const otpReturned = (env.ALLOW_SANDBOX_OTP_RETURN ?? 'false') === 'true';
         return json(req, env, {
           challengeId: chId,
           idType: body.idType,
           maskedIdentity: masked,
           expiresAt: exp,
-          mode: 'UIDAI_ABDM_SANDBOX',
-          sandboxOtpHint: env.APP_STAGE === 'production_strict' ? undefined : otp,
+          mode: otpReturned ? 'SANDBOX_OTP_IN_RESPONSE' : 'UIDAI_ABDM_SANDBOX',
+          otpDelivery: otpReturned
+            ? 'RETURNED_IN_RESPONSE_DEMO_ONLY'
+            : 'SERVER_SIDE_ONLY_USE_A_SANDBOX_OTP_VIEWER',
+          sandboxOtpHint: otpReturned ? otp : undefined,
         }, 201);
       }
 
@@ -329,7 +543,7 @@ export default {
         if (!ch || ch.consumed_at || new Date(String(ch.expires_at)).getTime() < Date.now()) {
           return json(req, env, { error: 'OTP_EXPIRED', message: 'OTP expired or invalid' }, 401);
         }
-        if ((await sha256Hex(body.otp ?? '')) !== ch.otp_hash) {
+        if (!constantTimeEqual(await sha256Hex(body.otp ?? ''), String(ch.otp_hash))) {
           return json(req, env, { error: 'INVALID_OTP', message: 'Incorrect 6-digit OTP' }, 401);
         }
         await env.DB.prepare("UPDATE otp_challenges SET consumed_at = datetime('now') WHERE id = ?").bind(ch.id).run();
@@ -1129,7 +1343,13 @@ export default {
 
       return json(req, env, { error: 'NOT_FOUND', path }, 404);
     } catch (err) {
-      return json(req, env, { error: 'INTERNAL_ERROR', message: err instanceof Error ? err.message : 'Server error' }, 500);
+      // The detail goes to the Worker log, not to the caller: D1 errors quote
+      // table and column names, which is free schema reconnaissance.
+      console.error('jeevmesh-api unhandled error', {
+        path,
+        message: err instanceof Error ? err.message : String(err),
+      });
+      return json(req, env, { error: 'INTERNAL_ERROR', message: 'Request could not be completed.' }, 500);
     }
   },
 };

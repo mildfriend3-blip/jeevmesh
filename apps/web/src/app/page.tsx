@@ -6,6 +6,7 @@ import { useRouter } from 'next/navigation';
 import {
   Activity,
   ArrowRight,
+  Info,
   BarChart3,
   Building2,
   Cpu,
@@ -262,6 +263,27 @@ export default function HomePage() {
 
   return (
     <div className="space-y-8">
+      <div
+        role="note"
+        className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-800 dark:text-amber-200"
+      >
+        <Info className="h-3.5 w-3.5 shrink-0" />
+        <strong>Demonstration deployment.</strong>
+        <span>
+          All records are synthetic, no government gateway is connected (ERSS-112 runs in
+          sandbox mode), and the demo credentials are published in the{' '}
+          <a
+            className="font-semibold underline"
+            href="https://github.com/mildfriend3-blip/jeevmesh#role-specific-login-ids--passwords-all-india"
+            target="_blank"
+            rel="noreferrer noopener"
+          >
+            repository README
+          </a>
+          . In a real emergency, call 112.
+        </span>
+      </div>
+
       <section className="grid gap-6 rounded-2xl border border-jm-border bg-jm-surface p-6 lg:grid-cols-12">
         <div className="space-y-4 lg:col-span-6">
           <div className="flex flex-wrap items-center gap-2">
@@ -496,10 +518,21 @@ export default function HomePage() {
                     </form>
                   ) : (
                     <form onSubmit={handleVerifyOtp} className="space-y-2.5">
-                      {sandboxOtpHint && (
+                      {sandboxOtpHint ? (
                         <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs">
                           <strong>Sandbox Verification OTP:</strong>{' '}
                           <span className="font-mono font-bold">{sandboxOtpHint}</span>
+                          <div className="mt-1 text-[11px] text-amber-700 dark:text-amber-200">
+                            Demo deployment only — the API returned this code because
+                            ALLOW_SANDBOX_OTP_RETURN is enabled. Never enable it on a real
+                            deployment.
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="rounded-lg border border-jm-border bg-jm-surface px-3 py-2 text-xs text-jm-muted">
+                          No SMS gateway is connected to this deployment, so the code is not
+                          shown here. Use a portal credential to sign in, or ask the operator
+                          for the sandbox OTP.
                         </div>
                       )}
                       <input

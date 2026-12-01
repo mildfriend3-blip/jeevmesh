@@ -2,7 +2,13 @@
 
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import type { DeliveryReceipt, Erss112Status, IncidentRecord } from '@jeevmesh/shared';
-import { apiRequest, OfflineTransportError, type AuthUser } from '@/lib/api';
+import {
+  apiRequest,
+  isTokenExpired,
+  OfflineTransportError,
+  UnauthenticatedError,
+  type AuthUser,
+} from '@/lib/api';
 import {
   loadLocalIncidents,
   updateLocalIncidentDelivery,
@@ -28,7 +34,15 @@ interface AppContextValue {
 
 const AppContext = createContext<AppContextValue | null>(null);
 
-const SESSION_KEY = 'jm_web_session_v1';
+/**
+ * Session storage, not localStorage: the access token is a bearer credential,
+ * so it should die with the tab rather than sit on disk for the next person to
+ * use the machine. This is mitigation, not a cure -- a script injected into the
+ * page can still read it, which is why the app ships a strict CSP and why
+ * httpOnly cookies are the right long-term answer.
+ */
+const SESSION_KEY = 'jm_web_session_v2';
+const LEGACY_SESSION_KEY = 'jm_web_session_v1';
 const THEME_KEY = 'jm_web_theme_v1';
 
 export function AppProvider({ children }: { children: React.ReactNode }) {
@@ -46,14 +60,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (savedTheme === 'light' || savedTheme === 'dark') {
       setTheme(savedTheme);
     }
-    const savedSession = localStorage.getItem(SESSION_KEY);
+    localStorage.removeItem(LEGACY_SESSION_KEY);
+    const savedSession = sessionStorage.getItem(SESSION_KEY);
     if (savedSession) {
       try {
         const parsed = JSON.parse(savedSession) as { user: AuthUser; token: string };
-        setUser(parsed.user);
-        setToken(parsed.token);
+        if (isTokenExpired(parsed.token)) {
+          // An expired token restored from storage used to leave the UI signed
+          // in and every action failing with a 401.
+          sessionStorage.removeItem(SESSION_KEY);
+        } else {
+          setUser(parsed.user);
+          setToken(parsed.token);
+        }
       } catch {
-        localStorage.removeItem(SESSION_KEY);
+        sessionStorage.removeItem(SESSION_KEY);
       }
     }
     setBrowserOnline(typeof navigator !== 'undefined' ? navigator.onLine : true);
@@ -82,14 +103,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setUser(nextUser);
     setToken(nextToken);
     if (nextUser && nextToken) {
-      localStorage.setItem(SESSION_KEY, JSON.stringify({ user: nextUser, token: nextToken }));
+      sessionStorage.setItem(SESSION_KEY, JSON.stringify({ user: nextUser, token: nextToken }));
     } else {
-      localStorage.removeItem(SESSION_KEY);
+      sessionStorage.removeItem(SESSION_KEY);
     }
   }, []);
 
   const logout = useCallback(() => {
     setSession(null, null);
+  }, [setSession]);
+
+  // The API is the authority on whether a session is still good.
+  useEffect(() => {
+    const onUnauthorized = () => setSession(null, null);
+    window.addEventListener('jeevmesh:unauthorized', onUnauthorized);
+    return () => window.removeEventListener('jeevmesh:unauthorized', onUnauthorized);
   }, [setSession]);
 
   const refreshLocalIncidents = useCallback(async () => {
@@ -168,6 +196,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           if (err instanceof OfflineTransportError) {
             await updateLocalIncidentDelivery(inc.clientEventId, 'DELIVERY_UNKNOWN');
             unknown += 1;
+          } else if (err instanceof UnauthenticatedError) {
+            // Re-queue rather than mark failed: the incident is fine, the
+            // session is not, and it will sync once the user signs in again.
+            await updateLocalIncidentDelivery(inc.clientEventId, 'QUEUED');
+            lastError = 'Sign in again to deliver this alert.';
+            setLastSyncError(lastError);
           } else {
             lastError = err instanceof Error ? err.message : 'Sync rejected by server';
             setLastSyncError(lastError);
