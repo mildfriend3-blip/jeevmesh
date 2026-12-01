@@ -1,0 +1,29 @@
+{
+  "name": "@jeevmesh/api",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./dist/server.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "dev": "tsc -p tsconfig.json && node dist/index.js",
+    "test": "tsc -p tsconfig.json && node --test dist/**/*.test.js"
+  },
+  "dependencies": {
+    "@electric-sql/pglite": "^0.2.17",
+    "@fastify/cookie": "^11.0.2",
+    "@fastify/cors": "^10.0.2",
+    "@jeevmesh/edge-ai": "0.1.0",
+    "@jeevmesh/mesh-protocol": "0.1.0",
+    "@jeevmesh/offline-engine": "0.1.0",
+    "@jeevmesh/shared": "0.1.0",
+    "fastify": "^5.2.1",
+    "pg": "^8.13.3",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.5",
+    "@types/pg": "^8.11.11",
+    "typescript": "^5.7.3"
+  }
+}

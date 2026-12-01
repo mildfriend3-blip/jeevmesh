@@ -1,0 +1,15 @@
+# JeevMesh Known Limitations & Unverified Hardware Scope
+
+To maintain strict engineering honesty, the following boundaries apply to the current build:
+
+1. **Physical Hardware Not Tested on This Host:**
+   - The ESP32-S3 C++ firmware (`firmware/esp32-s3`) and Android Kotlin native modules (`apps/mobile/android`) were authored from scratch and reviewed, **but neither an ESP32-S3 microcontroller nor a physical Android handset / Android SDK build toolchain was connected on this build machine.**
+   - Therefore, physical I2C/I2S/UART sensor wiring, real BLE GATT RF throughput, and carrier `SmsManager` delivery intents are **not declared hardware-verified** until executed on target hardware.
+2. **BLE Mesh Forwarding:**
+   - Multi-hop forwarding (`MeshNodeRouter`), X25519 pairing, duplicate suppression, replay expiry, and ACK packets are verified in automated unit tests over in-memory packet exchanges (`@jeevmesh/mesh-protocol`), not across physical multi-node Bluetooth radios.
+3. **Edge AI Accuracy:**
+   - Measured precision (`1.0`), recall (`1.0`), and false-trigger rate (`0.0`) reported by `@jeevmesh/edge-ai` apply strictly to the synthetic scenario suite (`edgeAi.test.ts`). Real-world human fall datasets and physical IMU/PPG/microphone trials are required before claiming field accuracy.
+4. **Consumer Sensor Non-Diagnostic Boundary:**
+   - MAX30102 PPG, MPU6050 IMU, and INMP441 acoustic cues are strictly advisory safety telemetry and **never** constitute medical diagnoses.
+5. **Trademark & Domain Verification:**
+   - "JeevMesh" is a working product name pending independent trademark and domain availability clearance.

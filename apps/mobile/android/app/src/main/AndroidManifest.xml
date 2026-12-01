@@ -1,0 +1,22 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.jeevmesh.mobile">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Requested just-in-time only when user enables Location on SOS -->
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <!-- Requested just-in-time only when user enables BLE Mesh -->
+    <uses-permission android:name="android.permission.BLUETOOTH_SCAN"
+        android:usesPermissionFlags="neverForLocation" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
+    <!-- Requested just-in-time only when user enables local acoustic monitoring -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Requested just-in-time only when user enables cellular SMS fallback -->
+    <uses-permission android:name="android.permission.SEND_SMS" />
+
+    <application
+        android:allowBackup="false"
+        android:label="JeevMesh"
+        android:usesCleartextTraffic="false">
+    </application>
+</manifest>

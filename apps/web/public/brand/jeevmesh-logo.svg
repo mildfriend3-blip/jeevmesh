@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 260 64" fill="none" role="img" aria-label="JeevMesh Logo">
+  <rect x="2" y="4" width="56" height="56" rx="14" fill="#0B1120"/>
+  <path d="M30 11L47.5 21V43L30 53L12.5 43V21L30 11Z" stroke="#0D9488" stroke-width="2.2" stroke-linejoin="round"/>
+  <path d="M16 32H22.5L26 23.5L31.5 40.5L36 30L39 32H44" stroke="#2DD4BF" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="30" cy="11" r="2.8" fill="#2DD4BF"/>
+  <circle cx="47.5" cy="21" r="2.6" fill="#0D9488"/>
+  <circle cx="47.5" cy="43" r="2.6" fill="#0D9488"/>
+  <circle cx="30" cy="53" r="2.8" fill="#2DD4BF"/>
+  <circle cx="12.5" cy="43" r="2.6" fill="#0D9488"/>
+  <circle cx="12.5" cy="21" r="2.6" fill="#0D9488"/>
+  <text x="72" y="34" fill="currentColor" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="24" font-weight="700" letter-spacing="-0.03em">JeevMesh</text>
+  <text x="72" y="50" fill="#0D9488" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="10.5" font-weight="600" letter-spacing="0.06em">LOCAL RESPONSE · CONNECTED CARE</text>
+</svg>
