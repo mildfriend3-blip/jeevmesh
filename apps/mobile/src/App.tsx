@@ -38,6 +38,7 @@ export default function App() {
   const [otpInput, setOtpInput] = useState('');
   const [email, setEmail] = useState('citizen@demo.jeevmesh.local');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [signedIn, setSignedIn] = useState(false);
 
   const [incidents, setIncidents] = useState<MobileIncident[]>([]);
@@ -299,14 +300,23 @@ export default function App() {
                 placeholderTextColor="#64748b"
               />
             ) : (
-              <TextInput
-                style={styles.input}
-                value={password}
-                onChangeText={setPassword}
-                secureTextEntry
-                placeholder="Password"
-                placeholderTextColor="#64748b"
-              />
+              <View style={styles.passwordRow}>
+                <TextInput
+                  style={[styles.input, styles.passwordInput]}
+                  value={password}
+                  onChangeText={setPassword}
+                  secureTextEntry={!showPassword}
+                  placeholder="Password"
+                  placeholderTextColor="#64748b"
+                />
+                <TouchableOpacity
+                  style={styles.eyeBtn}
+                  onPress={() => setShowPassword((v) => !v)}
+                  accessibilityLabel={showPassword ? 'Hide password' : 'Show password'}
+                >
+                  <Text style={styles.eyeText}>{showPassword ? 'Hide' : 'Show'}</Text>
+                </TouchableOpacity>
+              </View>
             )}
             <TouchableOpacity
               style={styles.primaryBtn}
@@ -510,6 +520,27 @@ const styles = StyleSheet.create({
     borderRadius: 8,
     padding: 10,
     marginBottom: 10,
+  },
+  passwordRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: 10,
+  },
+  passwordInput: {
+    flex: 1,
+    marginBottom: 0,
+    paddingRight: 56,
+  },
+  eyeBtn: {
+    position: 'absolute',
+    right: 10,
+    paddingHorizontal: 8,
+    paddingVertical: 6,
+  },
+  eyeText: {
+    color: '#14B8A6',
+    fontSize: 12,
+    fontWeight: '700',
   },
   primaryBtn: { backgroundColor: '#0D9488', padding: 12, borderRadius: 10, alignItems: 'center', marginTop: 6 },
   warnBtn: { backgroundColor: '#D97706', padding: 12, borderRadius: 10, alignItems: 'center', marginTop: 10 },

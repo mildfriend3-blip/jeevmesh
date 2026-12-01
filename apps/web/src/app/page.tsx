@@ -9,6 +9,8 @@ import {
   BarChart3,
   Building2,
   Cpu,
+  Eye,
+  EyeOff,
   HeartPulse,
   Lock,
   Mic,
@@ -33,6 +35,40 @@ type LoginTab =
   | 'AMBULANCE'
   | 'FACILITY_HOSPITAL'
   | 'MINISTRY';
+
+function PasswordInput({
+  value,
+  onChange,
+  placeholder = 'Password',
+}: {
+  value: string;
+  onChange: (value: string) => void;
+  placeholder?: string;
+}) {
+  const [visible, setVisible] = useState(false);
+
+  return (
+    <div className="relative">
+      <input
+        type={visible ? 'text' : 'password'}
+        required
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder={placeholder}
+        className="w-full rounded-lg border border-jm-border bg-jm-surface py-2 pl-3 pr-9 text-xs"
+      />
+      <button
+        type="button"
+        onClick={() => setVisible((v) => !v)}
+        aria-label={visible ? 'Hide password' : 'Show password'}
+        title={visible ? 'Hide password' : 'Show password'}
+        className="absolute inset-y-0 right-0 flex items-center px-2.5 text-jm-muted hover:text-jm-text"
+      >
+        {visible ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+      </button>
+    </div>
+  );
+}
 
 const PORTALS = [
   {
@@ -507,13 +543,9 @@ export default function HomePage() {
                     placeholder="Doctor Government License / NMC ID"
                     className="w-full rounded-lg border border-jm-border bg-jm-surface px-3 py-2 font-mono text-xs"
                   />
-                  <input
-                    type="password"
-                    required
+                  <PasswordInput
                     value={docPassword}
-                    onChange={(e) => setDocPassword(e.target.value)}
-                    placeholder="Password"
-                    className="w-full rounded-lg border border-jm-border bg-jm-surface px-3 py-2 text-xs"
+                    onChange={setDocPassword}
                   />
                   <button
                     type="submit"
@@ -616,13 +648,9 @@ export default function HomePage() {
                     placeholder="Official District Credential ID"
                     className="w-full rounded-lg border border-jm-border bg-jm-surface px-3 py-2 font-mono text-xs"
                   />
-                  <input
-                    type="password"
-                    required
+                  <PasswordInput
                     value={portalPassword}
-                    onChange={(e) => setPortalPassword(e.target.value)}
-                    placeholder="Password"
-                    className="w-full rounded-lg border border-jm-border bg-jm-surface px-3 py-2 text-xs"
+                    onChange={setPortalPassword}
                   />
                   <button
                     type="submit"
@@ -676,13 +704,9 @@ export default function HomePage() {
                     placeholder="Ministry Credential ID (e.g. STATE-JH or MOHFW-CENTRAL-IN)"
                     className="w-full rounded-lg border border-jm-border bg-jm-surface px-3 py-2 font-mono text-xs"
                   />
-                  <input
-                    type="password"
-                    required
+                  <PasswordInput
                     value={portalPassword}
-                    onChange={(e) => setPortalPassword(e.target.value)}
-                    placeholder="Password"
-                    className="w-full rounded-lg border border-jm-border bg-jm-surface px-3 py-2 text-xs"
+                    onChange={setPortalPassword}
                   />
                   <button
                     type="submit"
