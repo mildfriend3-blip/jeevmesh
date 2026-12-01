@@ -12,10 +12,34 @@ function detUuid(seed) {
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-8${h.slice(17, 20)}-${h.slice(20, 32)}`;
 }
 
-// Matches Web Crypto PBKDF2-SHA256 60000 iterations in apps/cf-api/src/index.ts
-const saltHex = randomBytes(16).toString('hex');
-const derivedHex = pbkdf2Sync('JeevMeshDemo!2026', saltHex, 60000, 32, 'sha256').toString('hex');
-const demoPwHash = `pbkdf2$${saltHex}$${derivedHex}`;
+function makePbkdf2(pw) {
+  const saltHex = randomBytes(16).toString('hex');
+  const derivedHex = pbkdf2Sync(pw, saltHex, 60000, 32, 'sha256').toString('hex');
+  return `pbkdf2$${saltHex}$${derivedHex}`;
+}
+
+const statePwHash = makePbkdf2('INDIa@114');
+const districtPwHash = makePbkdf2('India@113');
+const phcPwHash = makePbkdf2('indiA@112');
+const centralPwHash = makePbkdf2('LOkESh@119');
+const defaultPwHash = makePbkdf2('JeevMeshDemo!2026');
+
+function hashForRole(role) {
+  if (role === 'STATE_MINISTRY') return statePwHash;
+  if (role === 'CENTRAL_MINISTRY') return centralPwHash;
+  if (role === 'HEALTH_CENTRE') return phcPwHash;
+  if (
+    role === 'DISTRICT_HOSPITAL' ||
+    role === 'HEALTH_WORKER' ||
+    role === 'AMBULANCE_OPERATOR' ||
+    role === 'DOCTOR' ||
+    role === 'RESPONDER' ||
+    role === 'COMMANDER'
+  ) {
+    return districtPwHash;
+  }
+  return defaultPwHash;
+}
 
 const lines = [];
 const districts = getAllDistrictEntries();
@@ -72,7 +96,7 @@ for (const d of districts) {
 
 for (const [id, email, name, role, st, dist, cred, fac] of coreUsers) {
   lines.push(
-    `INSERT OR IGNORE INTO users (id, tenant_id, email, password_hash, full_name, role, state_code, district_code, credential_id, facility_name) VALUES (${sqlLit(id)}, ${sqlLit(tenant)}, ${sqlLit(email)}, ${sqlLit(demoPwHash)}, ${sqlLit(name)}, ${sqlLit(role)}, ${sqlLit(st)}, ${sqlLit(dist)}, ${sqlLit(cred)}, ${sqlLit(fac)});`
+    `INSERT OR IGNORE INTO users (id, tenant_id, email, password_hash, full_name, role, state_code, district_code, credential_id, facility_name) VALUES (${sqlLit(id)}, ${sqlLit(tenant)}, ${sqlLit(email)}, ${sqlLit(hashForRole(role))}, ${sqlLit(name)}, ${sqlLit(role)}, ${sqlLit(st)}, ${sqlLit(dist)}, ${sqlLit(cred)}, ${sqlLit(fac)});`
   );
 }
 

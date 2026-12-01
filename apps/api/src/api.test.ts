@@ -59,20 +59,20 @@ describe('@jeevmesh/api integration & security suite', () => {
     assert.equal(regB.statusCode, 201);
     citizenBToken = regB.json().accessToken;
 
-    const loginRole = async (email: string) => {
+    const loginRole = async (email: string, password: string) => {
       const r = await app.inject({
         method: 'POST',
         url: '/api/v1/auth/login',
-        payload: { email, password: 'JeevMeshDemo!2026' },
+        payload: { email, password },
       });
       assert.equal(r.statusCode, 200);
       return r.json().accessToken as string;
     };
 
-    responderToken = await loginRole('responder@demo.jeevmesh.local');
-    commanderToken = await loginRole('command@demo.jeevmesh.local');
-    analystToken = await loginRole('analyst@demo.jeevmesh.local');
-    govToken = await loginRole('governance@demo.jeevmesh.local');
+    responderToken = await loginRole('responder@demo.jeevmesh.local', 'India@113');
+    commanderToken = await loginRole('command@demo.jeevmesh.local', 'India@113');
+    analystToken = await loginRole('analyst@demo.jeevmesh.local', 'JeevMeshDemo!2026');
+    govToken = await loginRole('governance@demo.jeevmesh.local', 'JeevMeshDemo!2026');
   });
 
   after(async () => {

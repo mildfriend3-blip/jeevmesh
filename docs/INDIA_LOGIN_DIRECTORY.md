@@ -1,9 +1,14 @@
 # JeevMesh Complete India Login Directory
 
-> **Development/Staging Seed Notice:** Seeded demo credentials below use development password `JeevMeshDemo!2026` when `ENABLE_DEMO_SEED=true` (disabled in production).
+> **Tier Passwords (Seeded Demo/Staging):**
+> - **Central Ministry (`CENTRAL_MINISTRY`):** `LOkESh@119`
+> - **State / UT Ministry (`STATE_MINISTRY`):** `INDIa@114`
+> - **District Hospital & District Field Roles (`DISTRICT_HOSPITAL`, `DOCTOR`, `HEALTH_WORKER`, `AMBULANCE_OPERATOR`):** `India@113`
+> - **Health Centre / PHC (`HEALTH_CENTRE`):** `indiA@112`
+> - **Governance & Health Analyst:** `JeevMeshDemo!2026`
 
-- **Central Ministry (`CENTRAL_MINISTRY` — All India Scope):** Credential ID `MOHFW-CENTRAL-IN` · Email `central@mohfw.demo.jeevmesh.in`
-- **Doctors (`DOCTOR` — NMC/SMC Verified):** `NMC-JH-2026-1042` (Ranchi), `NMC-MH-2026-2201` (Pune), `SMC-DL-2026-3310` (New Delhi)
+- **Central Ministry (`CENTRAL_MINISTRY` — All India Scope):** Credential ID `MOHFW-CENTRAL-IN` · Email `central@mohfw.demo.jeevmesh.in` · Password `LOkESh@119`
+- **Doctors (`DOCTOR` — NMC/SMC Verified):** `NMC-JH-2026-1042` (Ranchi), `NMC-MH-2026-2201` (Pune), `SMC-DL-2026-3310` (New Delhi) · Password `India@113`
 - **Citizens (`CITIZEN` — Aadhaar/ABHA OTP):** Use any 12-digit Aadhaar or 14-digit ABHA ID in Citizen OTP login.
 
 ## 1. All 28 States & 8 Union Territories (`STATE_MINISTRY` — State/UT Scope)

@@ -52,8 +52,29 @@ export async function seedDemoData(db: DatabaseClient): Promise<void> {
   }
 
   const tenantId = 'india-health-grid';
-  // Compute scrypt hash once for demo credentials so seeding ~830 hierarchical logins finishes in <200ms
-  const demoPassHash = hashPassword('JeevMeshDemo!2026');
+  // Role-tier passwords (compute scrypt hashes once per tier for fast bulk seeding)
+  const statePassHash = hashPassword('INDIa@114');
+  const districtPassHash = hashPassword('India@113');
+  const phcPassHash = hashPassword('indiA@112');
+  const centralPassHash = hashPassword('LOkESh@119');
+  const defaultDemoHash = hashPassword('JeevMeshDemo!2026');
+
+  function hashForRole(role: string): string {
+    if (role === 'STATE_MINISTRY') return statePassHash;
+    if (role === 'CENTRAL_MINISTRY') return centralPassHash;
+    if (role === 'HEALTH_CENTRE') return phcPassHash;
+    if (
+      role === 'DISTRICT_HOSPITAL' ||
+      role === 'HEALTH_WORKER' ||
+      role === 'AMBULANCE_OPERATOR' ||
+      role === 'DOCTOR' ||
+      role === 'RESPONDER' ||
+      role === 'COMMANDER'
+    ) {
+      return districtPassHash;
+    }
+    return defaultDemoHash;
+  }
 
   const citizenId = '10000000-0000-4000-8000-000000000001';
   const responderId = '10000000-0000-4000-8000-000000000002';
@@ -242,7 +263,7 @@ export async function seedDemoData(db: DatabaseClient): Promise<void> {
     const vals = chunk
       .map(
         (u) =>
-          `(${sqlLiteral(u.id)}, ${sqlLiteral(tenantId)}, ${sqlLiteral(u.email)}, ${sqlLiteral(demoPassHash)}, ${sqlLiteral(u.name)}, ${sqlLiteral(u.role)}, ${sqlLiteral(u.stateCode)}, ${sqlLiteral(u.districtCode)}, ${sqlLiteral(u.credentialId)}, ${sqlLiteral(u.facilityName)})`
+          `(${sqlLiteral(u.id)}, ${sqlLiteral(tenantId)}, ${sqlLiteral(u.email)}, ${sqlLiteral(hashForRole(u.role))}, ${sqlLiteral(u.name)}, ${sqlLiteral(u.role)}, ${sqlLiteral(u.stateCode)}, ${sqlLiteral(u.districtCode)}, ${sqlLiteral(u.credentialId)}, ${sqlLiteral(u.facilityName)})`
       )
       .join(',\n');
     await db.exec(

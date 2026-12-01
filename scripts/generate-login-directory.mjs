@@ -17,10 +17,15 @@ const districtRows = districts
 
 const dirDoc = `# JeevMesh Complete India Login Directory
 
-> **Development/Staging Seed Notice:** Seeded demo credentials below use development password \`JeevMeshDemo!2026\` when \`ENABLE_DEMO_SEED=true\` (disabled in production).
+> **Tier Passwords (Seeded Demo/Staging):**
+> - **Central Ministry (\`CENTRAL_MINISTRY\`):** \`LOkESh@119\`
+> - **State / UT Ministry (\`STATE_MINISTRY\`):** \`INDIa@114\`
+> - **District Hospital & District Field Roles (\`DISTRICT_HOSPITAL\`, \`DOCTOR\`, \`HEALTH_WORKER\`, \`AMBULANCE_OPERATOR\`):** \`India@113\`
+> - **Health Centre / PHC (\`HEALTH_CENTRE\`):** \`indiA@112\`
+> - **Governance & Health Analyst:** \`JeevMeshDemo!2026\`
 
-- **Central Ministry (\`CENTRAL_MINISTRY\` — All India Scope):** Credential ID \`MOHFW-CENTRAL-IN\` · Email \`central@mohfw.demo.jeevmesh.in\`
-- **Doctors (\`DOCTOR\` — NMC/SMC Verified):** \`NMC-JH-2026-1042\` (Ranchi), \`NMC-MH-2026-2201\` (Pune), \`SMC-DL-2026-3310\` (New Delhi)
+- **Central Ministry (\`CENTRAL_MINISTRY\` — All India Scope):** Credential ID \`MOHFW-CENTRAL-IN\` · Email \`central@mohfw.demo.jeevmesh.in\` · Password \`LOkESh@119\`
+- **Doctors (\`DOCTOR\` — NMC/SMC Verified):** \`NMC-JH-2026-1042\` (Ranchi), \`NMC-MH-2026-2201\` (Pune), \`SMC-DL-2026-3310\` (New Delhi) · Password \`India@113\`
 - **Citizens (\`CITIZEN\` — Aadhaar/ABHA OTP):** Use any 12-digit Aadhaar or 14-digit ABHA ID in Citizen OTP login.
 
 ## 1. All 28 States & 8 Union Territories (\`STATE_MINISTRY\` — State/UT Scope)
@@ -77,19 +82,19 @@ npm run dev:api   # http://127.0.0.1:4000 (embedded Postgres via PGlite)
 npm run dev:web   # http://localhost:3000
 \`\`\`
 
-## Role-Specific Login IDs (All India)
+## Role-Specific Login IDs & Passwords (All India)
 
-> **Dev Seed Password:** \`JeevMeshDemo!2026\` (active only when \`ENABLE_DEMO_SEED=true\` in non-production environments).
-
-### National, Clinical & Citizen Logins
-
-| Role | Access Scope | Login Method / Credential ID | Notes |
+| Tier / Role | Access Scope | Credential / Login ID | Password |
 |---|---|---|---|
-| \`CITIZEN\` | Own records only | **Aadhaar (12-digit) or ABHA (14-digit) + OTP** | Sandbox OTP hint shown in dev; raw Aadhaar is hashed & masked |
-| \`DOCTOR\` | Assigned District | \`NMC-JH-2026-1042\`, \`NMC-MH-2026-2201\`, \`SMC-DL-2026-3310\` | Verified against \`medical_license_registry\` |
-| \`CENTRAL_MINISTRY\` | **All India** (28 States, 8 UTs, ${districts.length} Districts) | \`MOHFW-CENTRAL-IN\` (\`central@mohfw.demo.jeevmesh.in\`) | National oversight across every state & district |
-| \`GOVERNANCE_ADMIN\` | IoT & Privacy Governance | \`governance@demo.jeevmesh.local\` | Devices, permissions, retention & audit logs |
-| \`HEALTH_ANALYST\` | Privacy-Preserving Analytics | \`analyst@demo.jeevmesh.local\` | k-anonymous (\`k=3\`) aggregated reporting |
+| \`CENTRAL_MINISTRY\` | **All India** (28 States, 8 UTs, ${districts.length} Districts) | \`MOHFW-CENTRAL-IN\` | \`LOkESh@119\` |
+| \`STATE_MINISTRY\` | Respective State / UT | \`STATE-<STATE_CODE>\` (36 logins below) | \`INDIa@114\` |
+| \`DISTRICT_HOSPITAL\` | Respective District only | \`HOSP-<DISTRICT_CODE>\` | \`India@113\` |
+| \`HEALTH_CENTRE\` (PHC) | Respective District only | \`PHC-<DISTRICT_CODE>\` | \`indiA@112\` |
+| \`HEALTH_WORKER\` (ASHA) | Respective District only | \`HW-<DISTRICT_CODE>\` | \`India@113\` |
+| \`AMBULANCE_OPERATOR\` (112) | Respective District only | \`AMB-<DISTRICT_CODE>\` | \`India@113\` |
+| \`DOCTOR\` (NMC/SMC) | Assigned District | \`NMC-JH-2026-1042\`, \`NMC-MH-2026-2201\`, \`SMC-DL-2026-3310\` | \`India@113\` |
+| \`CITIZEN\` | Own records only | **Aadhaar (12-digit) or ABHA (14-digit) + OTP** | OTP Flow |
+| \`GOVERNANCE_ADMIN\` / \`HEALTH_ANALYST\` | Governance / k-Anon Analytics | \`governance@demo.jeevmesh.local\` / \`analyst@demo.jeevmesh.local\` | \`JeevMeshDemo!2026\` |
 
 ### Universal District-Level Credential Formula (All ${districts.length} Districts)
 

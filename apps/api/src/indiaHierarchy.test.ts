@@ -50,11 +50,11 @@ describe('@jeevmesh/api India hierarchy, role-specific logins & ERSS-112', () =>
 
     // Spot-check logins across distant states/UTs (Jharkhand, Maharashtra, Ladakh, Kerala, Tamil Nadu)
     for (const distCode of ['JH-RANCHI', 'MH-PUNE', 'LA-LEH', 'KL-ERNAKULAM', 'TN-CHENNAI']) {
-      for (const [role, prefix] of [
-        ['DISTRICT_HOSPITAL', 'HOSP'],
-        ['HEALTH_CENTRE', 'PHC'],
-        ['HEALTH_WORKER', 'HW'],
-        ['AMBULANCE_OPERATOR', 'AMB'],
+      for (const [role, prefix, pwd] of [
+        ['DISTRICT_HOSPITAL', 'HOSP', 'India@113'],
+        ['HEALTH_CENTRE', 'PHC', 'indiA@112'],
+        ['HEALTH_WORKER', 'HW', 'India@113'],
+        ['AMBULANCE_OPERATOR', 'AMB', 'India@113'],
       ] as const) {
         const cred = `${prefix}-${distCode}`;
         const r = await app.inject({
@@ -63,7 +63,7 @@ describe('@jeevmesh/api India hierarchy, role-specific logins & ERSS-112', () =>
           payload: {
             role,
             credentialId: cred,
-            password: 'JeevMeshDemo!2026',
+            password: pwd,
           },
         });
         assert.equal(r.statusCode, 200, `Expected 200 for ${role} ${cred}`);
@@ -77,7 +77,7 @@ describe('@jeevmesh/api India hierarchy, role-specific logins & ERSS-112', () =>
         payload: {
           role: 'STATE_MINISTRY',
           credentialId: stCred,
-          password: 'JeevMeshDemo!2026',
+          password: 'INDIa@114',
         },
       });
       assert.equal(r.statusCode, 200, `Expected 200 for ${stCred}`);
@@ -138,14 +138,14 @@ describe('@jeevmesh/api India hierarchy, role-specific logins & ERSS-112', () =>
     const badDoc = await app.inject({
       method: 'POST',
       url: '/api/v1/auth/doctor/login',
-      payload: { licenseId: 'FAKE-999999', password: 'JeevMeshDemo!2026' },
+      payload: { licenseId: 'FAKE-999999', password: 'India@113' },
     });
     assert.equal(badDoc.statusCode, 403);
 
     const goodDoc = await app.inject({
       method: 'POST',
       url: '/api/v1/auth/doctor/login',
-      payload: { licenseId: 'NMC-JH-2026-1042', password: 'JeevMeshDemo!2026' },
+      payload: { licenseId: 'NMC-JH-2026-1042', password: 'India@113' },
     });
     assert.equal(goodDoc.statusCode, 200);
     assert.equal(goodDoc.json().user.role, 'DOCTOR');
@@ -153,32 +153,32 @@ describe('@jeevmesh/api India hierarchy, role-specific logins & ERSS-112', () =>
     const hw = await app.inject({
       method: 'POST',
       url: '/api/v1/auth/portal/login',
-      payload: { role: 'HEALTH_WORKER', credentialId: 'HW-JH-RANCHI-01', password: 'JeevMeshDemo!2026' },
+      payload: { role: 'HEALTH_WORKER', credentialId: 'HW-JH-RANCHI-01', password: 'India@113' },
     });
     assert.equal(hw.statusCode, 200);
 
     const amb = await app.inject({
       method: 'POST',
       url: '/api/v1/auth/portal/login',
-      payload: { role: 'AMBULANCE_OPERATOR', credentialId: 'AMB-112-JH-09', password: 'JeevMeshDemo!2026' },
+      payload: { role: 'AMBULANCE_OPERATOR', credentialId: 'AMB-112-JH-09', password: 'India@113' },
     });
     assert.equal(amb.statusCode, 200);
   });
 
   it('strictly isolates District Hospital, State Ministry, and Central Ministry visibility', async () => {
-    const loginPortal = async (role: string, credentialId: string) => {
+    const loginPortal = async (role: string, credentialId: string, password: string) => {
       const r = await app.inject({
         method: 'POST',
         url: '/api/v1/auth/portal/login',
-        payload: { role, credentialId, password: 'JeevMeshDemo!2026' },
+        payload: { role, credentialId, password },
       });
       assert.equal(r.statusCode, 200);
       return r.json().accessToken as string;
     };
 
-    const ranchiHospToken = await loginPortal('DISTRICT_HOSPITAL', 'HOSP-JH-RANCHI');
-    const jhMinistryToken = await loginPortal('STATE_MINISTRY', 'STATE-JH');
-    const centralToken = await loginPortal('CENTRAL_MINISTRY', 'MOHFW-CENTRAL-IN');
+    const ranchiHospToken = await loginPortal('DISTRICT_HOSPITAL', 'HOSP-JH-RANCHI', 'India@113');
+    const jhMinistryToken = await loginPortal('STATE_MINISTRY', 'STATE-JH', 'INDIa@114');
+    const centralToken = await loginPortal('CENTRAL_MINISTRY', 'MOHFW-CENTRAL-IN', 'LOkESh@119');
 
     // Ranchi District Hospital sees ONLY JH-RANCHI (never JH-DHANBAD or MH-PUNE)
     const ranchiRes = await app.inject({
