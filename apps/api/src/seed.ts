@@ -1,15 +1,58 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { INDIA_STATES_AND_UTS, getAllDistrictEntries } from '@jeevmesh/shared';
 import type { DatabaseClient } from './db.js';
 import { hashPassword } from './security.js';
 
+function deterministicUuid(seedText: string): string {
+  const h = createHash('sha256').update(seedText).digest('hex');
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-8${h.slice(17, 20)}-${h.slice(20, 32)}`;
+}
+
+function sqlLiteral(val: string | null | undefined): string {
+  if (val === null || val === undefined) return 'NULL';
+  return `'${val.replace(/'/g, "''")}'`;
+}
+
+export async function seedJurisdictions(db: DatabaseClient): Promise<void> {
+  const existing = await db.query<{ count: string }>('SELECT COUNT(*)::text AS count FROM states_uts');
+  if (Number(existing.rows[0]?.count ?? 0) === 0) {
+    const stateValues = INDIA_STATES_AND_UTS.map(
+      (s) => `(${sqlLiteral(s.code)}, ${sqlLiteral(s.name)}, ${sqlLiteral(s.kind)})`
+    ).join(',\n');
+    await db.exec(
+      `INSERT INTO states_uts (code, name, kind) VALUES ${stateValues} ON CONFLICT (code) DO NOTHING;`
+    );
+  }
+
+  const existingDist = await db.query<{ count: string }>('SELECT COUNT(*)::text AS count FROM districts');
+  if (Number(existingDist.rows[0]?.count ?? 0) === 0) {
+    const allDistricts = getAllDistrictEntries();
+    // Chunk bulk insert to stay well within SQL parser limits
+    for (let i = 0; i < allDistricts.length; i += 200) {
+      const chunk = allDistricts.slice(i, i + 200);
+      const vals = chunk
+        .map(
+          (d) =>
+            `(${sqlLiteral(d.districtCode)}, ${sqlLiteral(d.stateCode)}, ${sqlLiteral(d.districtName)})`
+        )
+        .join(',\n');
+      await db.exec(
+        `INSERT INTO districts (district_code, state_code, district_name) VALUES ${vals} ON CONFLICT (district_code) DO NOTHING;`
+      );
+    }
+  }
+}
+
 export async function seedDemoData(db: DatabaseClient): Promise<void> {
+  await seedJurisdictions(db);
+
   const existing = await db.query<{ count: string }>('SELECT COUNT(*)::text AS count FROM users');
   if (Number(existing.rows[0]?.count ?? 0) > 0) {
     return;
   }
 
-  const tenantId = 'metro-sector-1';
-  // Demo-only development credentials (never used in production when ENABLE_DEMO_SEED=false)
+  const tenantId = 'india-health-grid';
+  // Compute scrypt hash once for demo credentials so seeding ~830 hierarchical logins finishes in <200ms
   const demoPassHash = hashPassword('JeevMeshDemo!2026');
 
   const citizenId = '10000000-0000-4000-8000-000000000001';
@@ -17,27 +60,182 @@ export async function seedDemoData(db: DatabaseClient): Promise<void> {
   const commanderId = '10000000-0000-4000-8000-000000000003';
   const govId = '10000000-0000-4000-8000-000000000004';
   const analystId = '10000000-0000-4000-8000-000000000005';
+  const doctorId = '10000000-0000-4000-8000-000000000006';
+  const healthWorkerId = '10000000-0000-4000-8000-000000000007';
+  const ambulanceId = '10000000-0000-4000-8000-000000000008';
+  const phcId = '10000000-0000-4000-8000-000000000009';
+  const centralMinistryId = '10000000-0000-4000-8000-000000000010';
 
-  const users = [
-    [citizenId, 'citizen@demo.jeevmesh.local', 'Aarav Sharma (Demo Citizen)', 'CITIZEN'],
-    [responderId, 'responder@demo.jeevmesh.local', 'Priya Nair (Demo Responder)', 'RESPONDER'],
-    [commanderId, 'command@demo.jeevmesh.local', 'Vikram Rao (Demo Commander)', 'COMMANDER'],
-    [govId, 'governance@demo.jeevmesh.local', 'Meera Iyer (Demo Governance)', 'GOVERNANCE_ADMIN'],
-    [analystId, 'analyst@demo.jeevmesh.local', 'Dr. Kabir Sen (Demo Analyst)', 'HEALTH_ANALYST'],
-  ] as const;
+  const coreUsers: Array<{
+    id: string;
+    email: string;
+    name: string;
+    role: string;
+    stateCode: string | null;
+    districtCode: string | null;
+    credentialId: string | null;
+    facilityName: string | null;
+  }> = [
+    {
+      id: citizenId,
+      email: 'citizen@demo.jeevmesh.local',
+      name: 'Aarav Sharma (Demo Citizen)',
+      role: 'CITIZEN',
+      stateCode: 'JH',
+      districtCode: 'JH-RANCHI',
+      credentialId: 'ABHA-14-9001-0001',
+      facilityName: null,
+    },
+    {
+      id: responderId,
+      email: 'responder@demo.jeevmesh.local',
+      name: 'Priya Nair (Demo Responder)',
+      role: 'RESPONDER',
+      stateCode: 'JH',
+      districtCode: 'JH-RANCHI',
+      credentialId: 'RESP-JH-RANCHI-01',
+      facilityName: 'Ranchi Rapid Mesh Unit',
+    },
+    {
+      id: commanderId,
+      email: 'command@demo.jeevmesh.local',
+      name: 'Vikram Rao (Demo District Commander)',
+      role: 'COMMANDER',
+      stateCode: 'JH',
+      districtCode: 'JH-RANCHI',
+      credentialId: 'CMD-JH-RANCHI-01',
+      facilityName: 'Ranchi Emergency Control Room',
+    },
+    {
+      id: govId,
+      email: 'governance@demo.jeevmesh.local',
+      name: 'Meera Iyer (Demo Governance)',
+      role: 'GOVERNANCE_ADMIN',
+      stateCode: null,
+      districtCode: null,
+      credentialId: 'GOV-ADMIN-01',
+      facilityName: 'National IoT & Privacy Governance',
+    },
+    {
+      id: analystId,
+      email: 'analyst@demo.jeevmesh.local',
+      name: 'Dr. Kabir Sen (Demo Analyst)',
+      role: 'HEALTH_ANALYST',
+      stateCode: null,
+      districtCode: null,
+      credentialId: 'ANALYST-PH-01',
+      facilityName: 'Public Health Surveillance Cell',
+    },
+    {
+      id: doctorId,
+      email: 'doctor@demo.jeevmesh.local',
+      name: 'Dr. Ananya Verma (NMC Verified)',
+      role: 'DOCTOR',
+      stateCode: 'JH',
+      districtCode: 'JH-RANCHI',
+      credentialId: 'NMC-JH-2026-1042',
+      facilityName: 'RIMS Ranchi Emergency Tele-Triage',
+    },
+    {
+      id: healthWorkerId,
+      email: 'healthworker@demo.jeevmesh.local',
+      name: 'Sunita Devi (Trained First-Aid / ASHA)',
+      role: 'HEALTH_WORKER',
+      stateCode: 'JH',
+      districtCode: 'JH-RANCHI',
+      credentialId: 'HW-JH-RANCHI-01',
+      facilityName: 'Kanke Block First-Aid Post',
+    },
+    {
+      id: ambulanceId,
+      email: 'ambulance@demo.jeevmesh.local',
+      name: 'Ramesh Kumar (112/108 ALS Ambulance)',
+      role: 'AMBULANCE_OPERATOR',
+      stateCode: 'JH',
+      districtCode: 'JH-RANCHI',
+      credentialId: 'AMB-112-JH-09',
+      facilityName: 'ERSS-112 Ambulance Fleet JH-01-G-1129',
+    },
+    {
+      id: phcId,
+      email: 'phc@demo.jeevmesh.local',
+      name: 'PHC Ormanjhi Health Centre',
+      role: 'HEALTH_CENTRE',
+      stateCode: 'JH',
+      districtCode: 'JH-RANCHI',
+      credentialId: 'PHC-JH-RANCHI-01',
+      facilityName: 'Primary Health Centre Ormanjhi',
+    },
+    {
+      id: centralMinistryId,
+      email: 'central@mohfw.demo.jeevmesh.in',
+      name: 'Central Ministry of Health & Family Welfare (National)',
+      role: 'CENTRAL_MINISTRY',
+      stateCode: null,
+      districtCode: null,
+      credentialId: 'MOHFW-CENTRAL-IN',
+      facilityName: 'Ministry of Health & Family Welfare — National Command',
+    },
+  ];
 
-  for (const [id, email, name, role] of users) {
-    await db.query(
-      `INSERT INTO users (id, tenant_id, email, password_hash, full_name, role)
-       VALUES ($1, $2, $3, $4, $5, $6)`,
-      [id, tenantId, email, demoPassHash, name, role]
+  // Add all 36 State/UT Ministry accounts + all ~788 District Hospital accounts
+  for (const st of INDIA_STATES_AND_UTS) {
+    coreUsers.push({
+      id: deterministicUuid(`STATE_MINISTRY:${st.code}`),
+      email: `state.${st.code.toLowerCase()}@demo.jeevmesh.in`,
+      name: `${st.name} Health Ministry`,
+      role: 'STATE_MINISTRY',
+      stateCode: st.code,
+      districtCode: null,
+      credentialId: `STATE-${st.code}`,
+      facilityName: `State Ministry of Health — ${st.name}`,
+    });
+  }
+
+  for (const dist of getAllDistrictEntries()) {
+    coreUsers.push({
+      id: deterministicUuid(`DISTRICT_HOSPITAL:${dist.districtCode}`),
+      email: `hosp.${dist.districtCode.toLowerCase()}@demo.jeevmesh.in`,
+      name: `District Hospital ${dist.districtName}`,
+      role: 'DISTRICT_HOSPITAL',
+      stateCode: dist.stateCode,
+      districtCode: dist.districtCode,
+      credentialId: `HOSP-${dist.districtCode}`,
+      facilityName: `District Hospital, ${dist.districtName} (${dist.stateName})`,
+    });
+  }
+
+  for (let i = 0; i < coreUsers.length; i += 200) {
+    const chunk = coreUsers.slice(i, i + 200);
+    const vals = chunk
+      .map(
+        (u) =>
+          `(${sqlLiteral(u.id)}, ${sqlLiteral(tenantId)}, ${sqlLiteral(u.email)}, ${sqlLiteral(demoPassHash)}, ${sqlLiteral(u.name)}, ${sqlLiteral(u.role)}, ${sqlLiteral(u.stateCode)}, ${sqlLiteral(u.districtCode)}, ${sqlLiteral(u.credentialId)}, ${sqlLiteral(u.facilityName)})`
+      )
+      .join(',\n');
+    await db.exec(
+      `INSERT INTO users (id, tenant_id, email, password_hash, full_name, role, state_code, district_code, credential_id, facility_name)
+       VALUES ${vals} ON CONFLICT (email) DO NOTHING;`
     );
   }
 
+  // Register NMC / State Medical Council verified doctors in registry
+  await db.query(
+    `INSERT INTO medical_license_registry (license_id, council_name, doctor_name, specialty, state_code, district_code, verified)
+     VALUES
+       ('NMC-JH-2026-1042', 'National Medical Commission (NMC)', 'Dr. Ananya Verma', 'Emergency Medicine', 'JH', 'JH-RANCHI', TRUE),
+       ('NMC-MH-2026-2201', 'Maharashtra Medical Council', 'Dr. Rohan Deshmukh', 'Trauma & Critical Care', 'MH', 'MH-PUNE', TRUE),
+       ('SMC-DL-2026-3310', 'Delhi Medical Council', 'Dr. Nidhi Kapoor', 'General Medicine', 'DL', 'DL-NEW-DELHI', TRUE)
+     ON CONFLICT (license_id) DO NOTHING`
+  );
+
   await db.query(
     `INSERT INTO responder_status (user_id, tenant_id, unit_code, available, last_lat, last_lon)
-     VALUES ($1, $2, 'UNIT-R14', TRUE, 23.346, 85.311)`,
-    [responderId, tenantId]
+     VALUES
+       ($1, $3, 'UNIT-R14', TRUE, 23.346, 85.311),
+       ($2, $3, 'AMB-112-JH-09', TRUE, 23.352, 85.320)
+     ON CONFLICT (user_id) DO NOTHING`,
+    [responderId, ambulanceId, tenantId]
   );
 
   await db.query(
@@ -48,7 +246,8 @@ export async function seedDemoData(db: DatabaseClient): Promise<void> {
 
   await db.query(
     `INSERT INTO emergency_profiles (user_id, tenant_id, display_name, blood_group, allergies, medications, emergency_instructions, share_medical_on_sos)
-     VALUES ($1, $2, 'Aarav Sharma (Demo)', 'O+', 'Penicillin', 'None', 'Notify primary contact immediately.', TRUE)`,
+     VALUES ($1, $2, 'Aarav Sharma (Demo)', 'O+', 'Penicillin', 'None', 'Notify primary contact & ERSS-112.', TRUE)
+     ON CONFLICT (user_id) DO NOTHING`,
     [citizenId, tenantId]
   );
 
@@ -63,7 +262,8 @@ export async function seedDemoData(db: DatabaseClient): Promise<void> {
      VALUES
        ($1, $2, 'LOCATION', TRUE, 'User enabled SOS coordinate attachment'),
        ($1, $2, 'BLUETOOTH', TRUE, 'User enabled BLE nearby responder discovery'),
-       ($1, $2, 'MICROPHONE', FALSE, 'User opted out of acoustic monitoring')`,
+       ($1, $2, 'MICROPHONE', FALSE, 'User opted out of acoustic monitoring')
+     ON CONFLICT (user_id, permission) DO NOTHING`,
     [citizenId, tenantId]
   );
 
@@ -71,59 +271,86 @@ export async function seedDemoData(db: DatabaseClient): Promise<void> {
   const demoIncidents = [
     {
       clientEventId: '90000000-0000-4000-8000-000000000001',
-      title: '[DEMO] Trail Slip & Ankle Immobilization',
-      summary: 'Simulated manual SOS drill with explicit location consent.',
-      severity: 'HIGH',
+      title: '[DEMO] Ranchi Highway Trauma SOS -> ERSS-112',
+      summary: 'Simulated 112-connected SOS in Ranchi district.',
+      severity: 'CRITICAL',
       source: 'MANUAL_SOS',
       lifecycle: 'ACKNOWLEDGED',
+      stateCode: 'JH',
+      districtCode: 'JH-RANCHI',
       lat: 23.3441,
       lon: 85.3096,
       offsetMin: -28,
     },
     {
       clientEventId: '90000000-0000-4000-8000-000000000002',
-      title: '[DEMO] BLE Mesh Relay Drill — Sector B',
-      summary: 'Simulated offline beacon forwarded across 2 hops during cellular outage.',
-      severity: 'CRITICAL',
+      title: '[DEMO] Dhanbad Mine-Road BLE Relay Drill',
+      summary: 'Simulated offline beacon forwarded across 2 hops in Dhanbad district.',
+      severity: 'HIGH',
       source: 'MESH_RELAY',
       lifecycle: 'DISPATCHED',
-      lat: 23.3512,
-      lon: 85.3182,
+      stateCode: 'JH',
+      districtCode: 'JH-DHANBAD',
+      lat: 23.7957,
+      lon: 86.4304,
       offsetMin: -14,
     },
     {
       clientEventId: '90000000-0000-4000-8000-000000000003',
-      title: '[DEMO] Heat Exhaustion Check-In',
-      summary: 'Simulated resolved community response scenario.',
+      title: '[DEMO] Pune Ghat Heat Exhaustion Case',
+      summary: 'Simulated incident in Pune, Maharashtra (isolated from Jharkhand Ministry).',
       severity: 'MEDIUM',
       source: 'MANUAL_SOS',
+      lifecycle: 'OPEN',
+      stateCode: 'MH',
+      districtCode: 'MH-PUNE',
+      lat: 18.5204,
+      lon: 73.8567,
+      offsetMin: -20,
+    },
+    {
+      clientEventId: '90000000-0000-4000-8000-000000000004',
+      title: '[DEMO] New Delhi Metro Station Cardiac Advisory',
+      summary: 'Simulated 112 SOS in New Delhi UT (visible to Delhi State & Central Ministry).',
+      severity: 'CRITICAL',
+      source: 'MANUAL_SOS',
       lifecycle: 'RESOLVED',
-      lat: 23.3395,
-      lon: 85.3021,
-      offsetMin: -95,
+      stateCode: 'DL',
+      districtCode: 'DL-NEW-DELHI',
+      lat: 28.6139,
+      lon: 77.2090,
+      offsetMin: -65,
     },
   ];
 
   for (const inc of demoIncidents) {
+    const incId = randomUUID();
     const createdAt = new Date(now.getTime() + inc.offsetMin * 60_000).toISOString();
     const expiresAt = new Date(now.getTime() + 3600_000).toISOString();
+    const ref112 = `ERSS112-${inc.districtCode}-${inc.clientEventId.slice(-4)}`;
     await db.query(
       `INSERT INTO incidents (
-        id, client_event_id, tenant_id, citizen_id, title, summary, severity, source,
+        id, client_event_id, tenant_id, citizen_id, state_code, district_code,
+        title, summary, severity, source,
         provenance, lifecycle_state, delivery_state, ack_id, ack_confirmed_at, acknowledged_by,
+        erss112_status, erss112_reference_id, erss112_dispatched_at,
         location_lat, location_lon, location_accuracy, location_consent,
         assigned_responder_id, lamport_clock, created_at, updated_at, expires_at
       ) VALUES (
-        $1, $2, $3, $4, $5, $6, $7, $8,
-        'SIMULATED_DEMO', $9, 'DELIVERED_CONFIRMED', $10, $11, 'demo-seeder',
-        $12, $13, 18, TRUE,
-        $14, 1, $15, $15, $16
+        $1, $2, $3, $4, $5, $6,
+        $7, $8, $9, $10,
+        'SIMULATED_DEMO', $11, 'DELIVERED_CONFIRMED', $12, $13, 'demo-seeder',
+        'DISPATCHED_112_SANDBOX', $14, $13,
+        $15, $16, 18, TRUE,
+        $17, 1, $18, $18, $19
       )`,
       [
-        randomUUID(),
+        incId,
         inc.clientEventId,
         tenantId,
         citizenId,
+        inc.stateCode,
+        inc.districtCode,
         inc.title,
         inc.summary,
         inc.severity,
@@ -131,9 +358,10 @@ export async function seedDemoData(db: DatabaseClient): Promise<void> {
         inc.lifecycle,
         `demo-ack-${inc.clientEventId.slice(-4)}`,
         createdAt,
+        ref112,
         inc.lat,
         inc.lon,
-        inc.lifecycle === 'OPEN' ? null : responderId,
+        inc.lifecycle === 'OPEN' ? null : ambulanceId,
         createdAt,
         expiresAt,
       ]

@@ -7,11 +7,18 @@ All authenticated endpoints accept `Authorization: Bearer <jwt>` or the `jm_acce
 ## Health
 - `GET /health` — Service liveness probe.
 
-## Authentication
+## Authentication & Role-Specific Logins
 - `POST /api/v1/auth/register` — Registers a `CITIZEN` user (`role !== 'CITIZEN'` is rejected with `403 ROLE_RESTRICTED`).
-- `POST /api/v1/auth/login` — Authenticates credentials with `scrypt` verification, returns `{ user, accessToken, refreshToken }` and sets HttpOnly cookie.
-- `GET /api/v1/auth/me` — Returns authenticated token claims.
+- `POST /api/v1/auth/citizen/otp/request` & `POST /api/v1/auth/citizen/otp/verify` — Aadhaar (12-digit) / ABHA (14-digit) OTP flow. Stores salted SHA-256 hash (`aadhaar_abha_hash`) and masked display ID (`XXXX-XXXX-1234`), never raw Aadhaar.
+- `POST /api/v1/auth/doctor/login` — Verifies government Medical Registration / License ID against `medical_license_registry` (`verified = TRUE`) plus password.
+- `POST /api/v1/auth/portal/login` — Role-verified login for `HEALTH_WORKER`, `AMBULANCE_OPERATOR`, `HEALTH_CENTRE`, `DISTRICT_HOSPITAL` (`HOSP-<DISTRICT_CODE>`), `STATE_MINISTRY` (`STATE-<STATE_CODE>`), and `CENTRAL_MINISTRY` (`MOHFW-CENTRAL-IN`).
+- `POST /api/v1/auth/login` — Email/password login returning `{ user, accessToken, refreshToken }` and setting HttpOnly cookie.
+- `GET /api/v1/auth/me` — Returns authenticated claims + `jurisdictionLevel`.
 - `POST /api/v1/auth/logout` — Clears session cookie.
+
+## Jurisdictions & ERSS-112
+- `GET /api/v1/jurisdictions` — Returns all 28 States, 8 Union Territories, and seeded districts.
+- `GET /api/v1/erss112/dispatches` — Returns geo-scoped ERSS-112 dispatch records.
 
 ## Portal A: Citizen Sentinel (`CITIZEN`+)
 - `GET /api/v1/citizen/profile` — Reads citizen's emergency profile, contacts, and permissions.

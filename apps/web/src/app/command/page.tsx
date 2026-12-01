@@ -1,11 +1,13 @@
 'use client';
 
-import React, { useCallback, useEffect, useState } from 'react';
-import { Compass, RefreshCw, ShieldCheck, Users } from 'lucide-react';
-import type {
-  DataProvenance,
-  IncidentLifecycleState,
-  IncidentSeverity,
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Building2, Compass, PhoneCall, RefreshCw, ShieldCheck, Users } from 'lucide-react';
+import {
+  INDIA_STATES_AND_UTS,
+  getAllDistrictEntries,
+  type DataProvenance,
+  type IncidentLifecycleState,
+  type IncidentSeverity,
 } from '@jeevmesh/shared';
 import { apiRequest } from '@/lib/api';
 import { useAppContext } from '@/components/ThemeAndSessionContext';
@@ -18,6 +20,10 @@ interface CommandIncident {
   provenance: DataProvenance;
   lifecycle_state: IncidentLifecycleState;
   source: string;
+  state_code: string | null;
+  district_code: string | null;
+  erss112_status: string | null;
+  erss112_reference_id: string | null;
   citizen_name: string;
   responder_name: string | null;
   assigned_responder_id: string | null;
@@ -37,10 +43,29 @@ interface ResponderRow {
 }
 
 export default function CommandPortalPage() {
-  const { token, isEffectivelyOffline, simulateOffline } = useAppContext();
+  const { user, token, isEffectivelyOffline, simulateOffline } = useAppContext();
   const [incidents, setIncidents] = useState<CommandIncident[]>([]);
   const [responders, setResponders] = useState<ResponderRow[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [stateFilter, setStateFilter] = useState<string>('ALL');
+
+  const allDistricts = useMemo(() => getAllDistrictEntries(), []);
+
+  const visibleDistricts = useMemo(() => {
+    if (!user) return [];
+    if (user.jurisdictionLevel === 'NATIONAL') {
+      return stateFilter === 'ALL'
+        ? allDistricts.slice(0, 60)
+        : allDistricts.filter((d) => d.stateCode === stateFilter);
+    }
+    if (user.jurisdictionLevel === 'STATE' && user.stateCode) {
+      return allDistricts.filter((d) => d.stateCode === user.stateCode);
+    }
+    if (user.districtCode) {
+      return allDistricts.filter((d) => d.districtCode === user.districtCode);
+    }
+    return [];
+  }, [allDistricts, stateFilter, user]);
 
   const loadCommandView = useCallback(async () => {
     if (!token || isEffectivelyOffline) return;
@@ -98,9 +123,9 @@ export default function CommandPortalPage() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold">Portal C · Emergency Command</h1>
+          <h1 className="text-2xl font-bold">Portal C · District Hospital &amp; Ministry Command</h1>
           <p className="text-xs text-jm-muted">
-            Central incident prioritization, responder allocation, and sector coordinate visualization.
+            Hierarchical command enforcing strict District, State/UT, and Central Ministry record isolation.
           </p>
         </div>
         <button
@@ -114,7 +139,24 @@ export default function CommandPortalPage() {
 
       {!token && (
         <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-xs">
-          Sign in with the <strong>COMMANDER</strong> role on Overview to allocate units and reprioritize incidents.
+          Sign in as <strong>DISTRICT_HOSPITAL</strong>, <strong>STATE_MINISTRY</strong>,{' '}
+          <strong>CENTRAL_MINISTRY</strong>, or <strong>COMMANDER</strong> on Overview to view
+          your authorized jurisdiction.
+        </div>
+      )}
+
+      {user && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-jm-brand/30 bg-jm-brand/10 px-4 py-3 text-xs">
+          <div>
+            <strong>Jurisdiction Clearance:</strong>{' '}
+            <span className="font-mono font-bold text-jm-brand">{user.jurisdictionLevel ?? 'DISTRICT'}</span>
+            {user.facilityName ? ` · ${user.facilityName}` : ''}
+            {user.stateCode ? ` · State/UT: ${user.stateCode}` : ' · All 28 States & 8 UTs'}
+            {user.districtCode ? ` · District: ${user.districtCode}` : ''}
+          </div>
+          <span className="font-mono text-[11px] text-jm-muted">
+            Showing {incidents.length} authorized record(s)
+          </span>
         </div>
       )}
 
@@ -126,7 +168,7 @@ export default function CommandPortalPage() {
 
       <div className="grid gap-4 sm:grid-cols-4">
         <div className="rounded-xl border border-jm-border bg-jm-surface p-4">
-          <div className="text-xs text-jm-muted">Active Incidents</div>
+          <div className="text-xs text-jm-muted">Active Incidents (In Scope)</div>
           <div className="mt-1 text-2xl font-bold">{openCount}</div>
         </div>
         <div className="rounded-xl border border-red-500/30 bg-jm-surface p-4">
@@ -134,26 +176,26 @@ export default function CommandPortalPage() {
           <div className="mt-1 text-2xl font-bold text-red-500">{criticalCount}</div>
         </div>
         <div className="rounded-xl border border-jm-border bg-jm-surface p-4">
-          <div className="text-xs text-jm-muted">Responders Online</div>
+          <div className="text-xs text-jm-muted">Responders / Ambulances</div>
           <div className="mt-1 text-2xl font-bold">
             {responders.filter((r) => r.available).length} / {responders.length}
           </div>
         </div>
         <div className="rounded-xl border border-jm-border bg-jm-surface p-4">
-          <div className="text-xs text-jm-muted">Link Transport</div>
-          <div className="mt-1 text-sm font-bold text-jm-brand">
-            {isEffectivelyOffline ? 'OFFLINE / LOCAL ONLY' : 'HTTPS + BLE MESH READY'}
+          <div className="text-xs text-jm-muted">ERSS-112 &amp; Link Status</div>
+          <div className="mt-1 inline-flex items-center gap-1.5 text-sm font-bold text-jm-brand">
+            <PhoneCall className="h-3.5 w-3.5" />
+            {isEffectivelyOffline ? 'OFFLINE / LOCAL ONLY' : '112 BRIDGE + BLE MESH'}
           </div>
         </div>
       </div>
 
       <div className="grid gap-6 lg:grid-cols-12">
-        {/* Tactical Sector Visualization */}
         <section className="rounded-2xl border border-jm-border bg-jm-surface p-5 lg:col-span-5">
           <div className="mb-3 flex items-center justify-between">
             <div className="flex items-center gap-2 text-sm font-bold">
               <Compass className="h-4 w-4 text-jm-brand" />
-              Sector Coordinate Plot
+              Jurisdiction Coordinate Plot
             </div>
             <span className="text-[11px] text-jm-muted">Demo &amp; Verified Markers</span>
           </div>
@@ -161,7 +203,7 @@ export default function CommandPortalPage() {
             viewBox="0 0 360 240"
             className="w-full rounded-xl border border-jm-border bg-jm-bg"
             role="img"
-            aria-label="Sector tactical map"
+            aria-label="Jurisdiction tactical map"
           >
             <defs>
               <pattern id="jm-grid" width="30" height="30" patternUnits="userSpaceOnUse">
@@ -172,8 +214,8 @@ export default function CommandPortalPage() {
             {incidents
               .filter((i) => i.location_consent && i.location_lat !== null && i.location_lon !== null)
               .map((inc, idx) => {
-                const x = Math.min(330, Math.max(30, 180 + ((inc.location_lon! - 85.31) * 4500)));
-                const y = Math.min(210, Math.max(30, 120 - ((inc.location_lat! - 23.345) * 4500)));
+                const x = Math.min(330, Math.max(30, 50 + ((inc.location_lon! - 68) / 30) * 260));
+                const y = Math.min(210, Math.max(30, 210 - ((inc.location_lat! - 8) / 29) * 180));
                 const fill =
                   inc.severity === 'CRITICAL'
                     ? '#ef4444'
@@ -182,34 +224,21 @@ export default function CommandPortalPage() {
                       : '#14b8a6';
                 return (
                   <g key={inc.id}>
-                    <circle cx={x} cy={y} r={11} fill={fill} fillOpacity={0.2} />
-                    <circle cx={x} cy={y} r={5} fill={fill} />
-                    <text x={x + 9} y={y + 4} fontSize="9" fill="currentColor" opacity="0.85">
-                      #{idx + 1} {inc.provenance === 'SIMULATED_DEMO' ? '[DEMO]' : '[LIVE]'}
+                    <circle cx={x} cy={y} r={10} fill={fill} fillOpacity={0.2} />
+                    <circle cx={x} cy={y} r={4.5} fill={fill} />
+                    <text x={x + 8} y={y + 4} fontSize="9" fill="currentColor" opacity="0.85">
+                      {inc.district_code ?? `#${idx + 1}`}
                     </text>
                   </g>
                 );
               })}
-            {responders.map((r) => {
-              const x = r.last_lon ? Math.min(330, Math.max(30, 180 + ((r.last_lon - 85.31) * 4500))) : 90;
-              const y = r.last_lat ? Math.min(210, Math.max(30, 120 - ((r.last_lat - 23.345) * 4500))) : 160;
-              return (
-                <g key={r.user_id}>
-                  <rect x={x - 5} y={y - 5} width="10" height="10" rx="2" fill="#0d9488" />
-                  <text x={x + 8} y={y + 3} fontSize="9" fill="#14b8a6">
-                    {r.unit_code}
-                  </text>
-                </g>
-              );
-            })}
           </svg>
         </section>
 
-        {/* Allocation Queue */}
         <section className="space-y-3 rounded-2xl border border-jm-border bg-jm-surface p-5 lg:col-span-7">
           <div className="flex items-center gap-2 text-sm font-bold">
             <ShieldCheck className="h-4 w-4 text-jm-brand" />
-            Incident Allocation &amp; Priority Matrix
+            Incident Allocation &amp; ERSS-112 Priority Matrix
           </div>
 
           <div className="space-y-2.5">
@@ -225,8 +254,15 @@ export default function CommandPortalPage() {
                     <ProvenanceBadge provenance={inc.provenance} />
                     <LifecycleBadge state={inc.lifecycle_state} />
                   </div>
-                  <div className="text-xs text-jm-muted">
-                    Citizen: {inc.citizen_name} · Assigned: {inc.responder_name ?? 'Unassigned'}
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-jm-muted">
+                    <span>Citizen: {inc.citizen_name}</span>
+                    <span>· {inc.state_code}/{inc.district_code}</span>
+                    <span>· Unit: {inc.responder_name ?? 'Unassigned'}</span>
+                    {inc.erss112_reference_id && (
+                      <span className="rounded bg-red-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-red-500">
+                        {inc.erss112_reference_id}
+                      </span>
+                    )}
                   </div>
                 </div>
 
@@ -265,7 +301,7 @@ export default function CommandPortalPage() {
 
           <div className="border-t border-jm-border pt-3">
             <div className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-jm-muted">
-              <Users className="h-3.5 w-3.5" /> Registered Responder Units
+              <Users className="h-3.5 w-3.5" /> Authorized Responder &amp; Ambulance Units
             </div>
             <div className="flex flex-wrap gap-2">
               {responders.map((r) => (
@@ -283,6 +319,45 @@ export default function CommandPortalPage() {
           </div>
         </section>
       </div>
+
+      {/* National / State / District Hospital Directory Scope Explorer */}
+      {user && (
+        <section className="rounded-2xl border border-jm-border bg-jm-surface p-5">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-sm font-bold">
+              <Building2 className="h-4 w-4 text-jm-brand" />
+              Authorized District Hospital Nodes ({allDistricts.length} National · 36 States/UTs)
+            </div>
+            {user.jurisdictionLevel === 'NATIONAL' && (
+              <select
+                value={stateFilter}
+                onChange={(e) => setStateFilter(e.target.value)}
+                className="rounded-lg border border-jm-border bg-jm-elevated px-2.5 py-1 text-xs"
+              >
+                <option value="ALL">All 36 States &amp; UTs (Sample 60)</option>
+                {INDIA_STATES_AND_UTS.map((s) => (
+                  <option key={s.code} value={s.code}>
+                    {s.name} ({s.districts.length} districts)
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
+          <div className="grid gap-2 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
+            {visibleDistricts.map((d) => (
+              <div
+                key={d.districtCode}
+                className="rounded-lg border border-jm-border bg-jm-elevated px-3 py-2 text-xs"
+              >
+                <div className="font-semibold">{d.districtName}</div>
+                <div className="font-mono text-[10px] text-jm-muted">
+                  {d.stateName} · Login: HOSP-{d.districtCode}
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
     </div>
   );
 }

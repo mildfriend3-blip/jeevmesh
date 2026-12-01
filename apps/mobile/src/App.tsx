@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Linking,
   SafeAreaView,
   ScrollView,
   StyleSheet,
@@ -30,6 +31,11 @@ type Tab = 'ONBOARD' | 'AUTH' | 'SOS' | 'PROFILE' | 'PERMS' | 'MESH';
 
 export default function App() {
   const [tab, setTab] = useState<Tab>('ONBOARD');
+  const [authRole, setAuthRole] = useState<
+    'CITIZEN_OTP' | 'DOCTOR' | 'HEALTH_WORKER' | 'AMBULANCE_OPERATOR' | 'DISTRICT_HOSPITAL' | 'STATE_MINISTRY' | 'CENTRAL_MINISTRY'
+  >('CITIZEN_OTP');
+  const [credentialInput, setCredentialInput] = useState('412398765432');
+  const [otpInput, setOtpInput] = useState('');
   const [email, setEmail] = useState('citizen@demo.jeevmesh.local');
   const [password, setPassword] = useState('');
   const [signedIn, setSignedIn] = useState(false);
@@ -184,38 +190,86 @@ export default function App() {
 
         {tab === 'AUTH' && (
           <View style={styles.card}>
-            <Text style={styles.h2}>Citizen Authentication</Text>
+            <Text style={styles.h2}>Role-Specific Sign In</Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 10 }}>
+              {(
+                [
+                  ['CITIZEN_OTP', 'Aadhaar/ABHA'],
+                  ['DOCTOR', 'Doctor NMC'],
+                  ['HEALTH_WORKER', 'Health Worker'],
+                  ['AMBULANCE_OPERATOR', '112 Ambulance'],
+                  ['DISTRICT_HOSPITAL', 'District Hosp'],
+                  ['STATE_MINISTRY', 'State Ministry'],
+                  ['CENTRAL_MINISTRY', 'Central Ministry'],
+                ] as const
+              ).map(([r, label]) => (
+                <TouchableOpacity
+                  key={r}
+                  onPress={() => {
+                    setAuthRole(r);
+                    if (r === 'DOCTOR') setCredentialInput('NMC-JH-2026-1042');
+                    else if (r === 'DISTRICT_HOSPITAL') setCredentialInput('HOSP-JH-RANCHI');
+                    else if (r === 'STATE_MINISTRY') setCredentialInput('STATE-JH');
+                    else if (r === 'CENTRAL_MINISTRY') setCredentialInput('MOHFW-CENTRAL-IN');
+                    else if (r === 'AMBULANCE_OPERATOR') setCredentialInput('AMB-112-JH-09');
+                    else if (r === 'HEALTH_WORKER') setCredentialInput('HW-JH-RANCHI-01');
+                    else setCredentialInput('412398765432');
+                  }}
+                  style={[styles.navBtn, authRole === r && styles.navBtnActive]}
+                >
+                  <Text style={styles.navText}>{label}</Text>
+                </TouchableOpacity>
+              ))}
+            </ScrollView>
             <TextInput
               style={styles.input}
-              value={email}
-              onChangeText={setEmail}
-              placeholder="Email"
+              value={credentialInput}
+              onChangeText={setCredentialInput}
+              placeholder={
+                authRole === 'CITIZEN_OTP'
+                  ? '12-digit Aadhaar or 14-digit ABHA ID'
+                  : authRole === 'DOCTOR'
+                    ? 'Government Medical License ID'
+                    : 'Official Credential ID'
+              }
               placeholderTextColor="#64748b"
             />
-            <TextInput
-              style={styles.input}
-              value={password}
-              onChangeText={setPassword}
-              secureTextEntry
-              placeholder="Password"
-              placeholderTextColor="#64748b"
-            />
+            {authRole === 'CITIZEN_OTP' ? (
+              <TextInput
+                style={styles.input}
+                value={otpInput}
+                onChangeText={setOtpInput}
+                placeholder="6-digit Aadhaar OTP"
+                placeholderTextColor="#64748b"
+              />
+            ) : (
+              <TextInput
+                style={styles.input}
+                value={password}
+                onChangeText={setPassword}
+                secureTextEntry
+                placeholder="Password"
+                placeholderTextColor="#64748b"
+              />
+            )}
             <TouchableOpacity
               style={styles.primaryBtn}
               onPress={() => {
                 setSignedIn(true);
                 setTab('SOS');
-                setStatusBanner(`Authenticated offline/online session for ${email}`);
+                setStatusBanner(`Authenticated ${authRole} (${credentialInput})`);
               }}
             >
-              <Text style={styles.btnText}>{signedIn ? 'Session Active' : 'Sign In'}</Text>
+              <Text style={styles.btnText}>
+                {signedIn ? 'Session Active' : `Sign In (${authRole})`}
+              </Text>
             </TouchableOpacity>
           </View>
         )}
 
         {tab === 'SOS' && (
           <View style={styles.card}>
-            <Text style={styles.h2}>Emergency Dashboard &amp; Manual SOS</Text>
+            <Text style={styles.h2}>112 ERSS &amp; Offline SOS Dashboard</Text>
             <TextInput
               style={styles.input}
               value={sosNote}
@@ -224,7 +278,13 @@ export default function App() {
               placeholderTextColor="#64748b"
             />
             <TouchableOpacity style={styles.sosBtn} onPress={() => void handleSos()}>
-              <Text style={styles.sosText}>TRIGGER MANUAL SOS</Text>
+              <Text style={styles.sosText}>TRIGGER 112 / OFFLINE SOS</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.warnBtn}
+              onPress={() => void Linking.openURL('tel:112')}
+            >
+              <Text style={styles.btnText}>DIRECT CELLULAR CALL 112</Text>
             </TouchableOpacity>
             <Text style={styles.h3}>Local Event History ({incidents.length})</Text>
             {incidents.map((inc) => (

@@ -24,11 +24,48 @@ export const createIncidentSchema = z.object({
   severity: z.enum(INCIDENT_SEVERITIES),
   source: z.enum(INCIDENT_SOURCES),
   provenance: z.enum(DATA_PROVENANCES).default('LIVE_VERIFIED'),
+  stateCode: z.string().trim().min(2).max(8).optional(),
+  districtCode: z.string().trim().min(2).max(40).optional(),
+  connect112: z.boolean().default(true),
   location: geoLocationSchema.optional(),
   sensorSnapshotSummary: z.string().trim().max(500).optional(),
   lamportClock: z.number().int().min(0),
   createdAt: z.string().datetime(),
   expiresAt: z.string().datetime(),
+});
+
+export const aadhaarOtpRequestSchema = z.object({
+  idType: z.enum(['AADHAAR', 'ABHA']),
+  identifier: z
+    .string()
+    .trim()
+    .regex(/^(\d{12}|\d{14}|\d{2}-\d{4}-\d{4}-\d{4})$/, 'Enter valid 12-digit Aadhaar or 14-digit ABHA ID'),
+  stateCode: z.string().trim().min(2).max(8).default('JH'),
+  districtCode: z.string().trim().min(2).max(40).default('JH-RANCHI'),
+  fullName: z.string().trim().min(2).max(120).optional(),
+});
+
+export const aadhaarOtpVerifySchema = z.object({
+  challengeId: z.string().uuid(),
+  otp: z.string().trim().regex(/^\d{6}$/, 'OTP must be 6 digits'),
+});
+
+export const doctorLoginSchema = z.object({
+  licenseId: z.string().trim().min(5).max(40),
+  password: z.string().min(1).max(128),
+});
+
+export const specializedPortalLoginSchema = z.object({
+  role: z.enum([
+    'HEALTH_WORKER',
+    'AMBULANCE_OPERATOR',
+    'HEALTH_CENTRE',
+    'DISTRICT_HOSPITAL',
+    'STATE_MINISTRY',
+    'CENTRAL_MINISTRY',
+  ]),
+  credentialId: z.string().trim().min(3).max(120),
+  password: z.string().min(1).max(128),
 });
 
 export const updateIncidentStatusSchema = z.object({
@@ -81,7 +118,7 @@ export const registerUserSchema = z.object({
     .regex(/[0-9]/, 'Password must include a digit'),
   fullName: z.string().trim().min(2).max(120),
   role: z.enum(USER_ROLES).default('CITIZEN'),
-  tenantId: z.string().trim().min(2).max(64).default('metro-sector-1'),
+  tenantId: z.string().trim().min(2).max(64).default('india-health-grid'),
 });
 
 export const loginSchema = z.object({

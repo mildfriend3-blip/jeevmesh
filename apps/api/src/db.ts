@@ -1,4 +1,4 @@
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PGlite } from '@electric-sql/pglite';
@@ -61,7 +61,10 @@ export async function createDatabase(config: DbConfig): Promise<DatabaseClient> 
 
 export async function runMigrations(db: DatabaseClient): Promise<void> {
   const here = dirname(fileURLToPath(import.meta.url));
-  const sqlPath = join(here, '..', 'migrations', '001_initial.sql');
-  const sql = await readFile(sqlPath, 'utf8');
-  await db.exec(sql);
+  const migrationsDir = join(here, '..', 'migrations');
+  const files = (await readdir(migrationsDir)).filter((f) => f.endsWith('.sql')).sort();
+  for (const file of files) {
+    const sql = await readFile(join(migrationsDir, file), 'utf8');
+    await db.exec(sql);
+  }
 }

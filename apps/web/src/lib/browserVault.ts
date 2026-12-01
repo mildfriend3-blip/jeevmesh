@@ -1,4 +1,10 @@
-import type { DeliveryReceipt, DeliveryState, IncidentRecord, OfflineEmergencyProfile } from '@jeevmesh/shared';
+import type {
+  DeliveryReceipt,
+  DeliveryState,
+  Erss112Status,
+  IncidentRecord,
+  OfflineEmergencyProfile,
+} from '@jeevmesh/shared';
 
 const DB_NAME = 'jeevmesh_offline_vault';
 const DB_VERSION = 1;
@@ -95,8 +101,17 @@ export async function saveLocalIncidents(records: IncidentRecord[]): Promise<voi
 export async function createLocalOfflineIncident(
   partial: Pick<
     IncidentRecord,
-    'tenantId' | 'citizenId' | 'title' | 'summary' | 'severity' | 'source' | 'location' | 'sensorSnapshotSummary'
-  >
+    | 'tenantId'
+    | 'citizenId'
+    | 'stateCode'
+    | 'districtCode'
+    | 'title'
+    | 'summary'
+    | 'severity'
+    | 'source'
+    | 'location'
+    | 'sensorSnapshotSummary'
+  > & { connect112?: boolean }
 ): Promise<IncidentRecord> {
   const now = new Date();
   const clientEventId = crypto.randomUUID();
@@ -107,6 +122,8 @@ export async function createLocalOfflineIncident(
     clientEventId,
     tenantId: partial.tenantId,
     citizenId: partial.citizenId,
+    stateCode: partial.stateCode ?? 'JH',
+    districtCode: partial.districtCode ?? 'JH-RANCHI',
     title: partial.title,
     summary: partial.summary,
     severity: partial.severity,
@@ -114,6 +131,7 @@ export async function createLocalOfflineIncident(
     provenance: 'LOCAL_DEVICE',
     lifecycleState: 'OPEN',
     deliveryState: 'QUEUED',
+    erss112Status: partial.connect112 !== false ? 'QUEUED_FOR_112' : 'NONE',
     location: partial.location,
     sensorSnapshotSummary: partial.sensorSnapshotSummary,
     advisoryNotice:
@@ -134,7 +152,9 @@ export async function updateLocalIncidentDelivery(
   clientEventId: string,
   deliveryState: DeliveryState,
   serverIncidentId?: string,
-  receipt?: DeliveryReceipt
+  receipt?: DeliveryReceipt,
+  erss112Status?: Erss112Status,
+  erss112ReferenceId?: string
 ): Promise<IncidentRecord[]> {
   const list = await loadLocalIncidents();
   const updated = list.map((item) => {
@@ -147,6 +167,8 @@ export async function updateLocalIncidentDelivery(
       deliveryState,
       serverIncidentId: serverIncidentId ?? item.serverIncidentId,
       deliveryReceipt: receipt ?? item.deliveryReceipt,
+      erss112Status: erss112Status ?? item.erss112Status,
+      erss112ReferenceId: erss112ReferenceId ?? item.erss112ReferenceId,
       updatedAt: new Date().toISOString(),
     };
   });

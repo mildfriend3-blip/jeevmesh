@@ -14,6 +14,10 @@ export interface AuthTokenPayload {
   fullName: string;
   role: UserRole;
   tenantId: string;
+  stateCode?: string | null;
+  districtCode?: string | null;
+  credentialId?: string | null;
+  facilityName?: string | null;
   iat: number;
   exp: number;
   jti: string;

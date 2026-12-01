@@ -13,3 +13,7 @@ To maintain strict engineering honesty, the following boundaries apply to the cu
    - MAX30102 PPG, MPU6050 IMU, and INMP441 acoustic cues are strictly advisory safety telemetry and **never** constitute medical diagnoses.
 5. **Trademark & Domain Verification:**
    - "JeevMesh" is a working product name pending independent trademark and domain availability clearance.
+6. **External Government Gateways (UIDAI Aadhaar OTP, NMC Registry, ERSS-112):**
+   - Production UIDAI/ABDM eKYC keys, live National Medical Commission API credentials, and state ERSS-112 PSAP gateway credentials are not included. Without `ERSS_112_GATEWAY_URL`, 112 dispatches run in explicit `DISPATCHED_112_SANDBOX` mode alongside direct `tel:112` cellular dialing fallback.
+7. **District Count Coverage:**
+   - India's district count fluctuates between ~785 and ~800 as states notify new administrative districts; `indiaJurisdictions.ts` includes all 28 States, 8 Union Territories, and 790 seeded districts with dynamic extensibility in PostgreSQL.

@@ -1,19 +1,28 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomInt, randomUUID } from 'node:crypto';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import cookie from '@fastify/cookie';
 import cors from '@fastify/cors';
 import {
+  INDIA_STATES_AND_UTS,
+  aadhaarOtpRequestSchema,
+  aadhaarOtpVerifySchema,
+  canAccessRecordJurisdiction,
   canTransitionLifecycleState,
   createIncidentSchema,
+  doctorLoginSchema,
   emergencyContactSchema,
   emergencyProfileSchema,
+  getAllDistrictEntries,
+  getJurisdictionLevel,
   hasCapability,
   loginSchema,
   permissionUpdateSchema,
   registerDeviceSchema,
   registerUserSchema,
+  specializedPortalLoginSchema,
   updateIncidentStatusSchema,
   type Capability,
+  type Erss112Status,
   type UserRole,
 } from '@jeevmesh/shared';
 import type { DatabaseClient } from './db.js';
@@ -41,6 +50,17 @@ export interface AppDependencies {
   corsOrigin: string;
 }
 
+function hashSensitiveIdentifier(raw: string, secretSalt: string): string {
+  const normalized = raw.replace(/[^0-9A-Za-z]/g, '').toUpperCase();
+  return createHash('sha256').update(`${secretSalt}:${normalized}`).digest('hex');
+}
+
+function maskIdentifier(idType: 'AADHAAR' | 'ABHA', raw: string): string {
+  const digits = raw.replace(/\D/g, '');
+  const tail = digits.slice(-4);
+  return idType === 'AADHAAR' ? `XXXX-XXXX-${tail}` : `ABHA-XXXX-${tail}`;
+}
+
 export async function buildApp(deps: AppDependencies): Promise<FastifyInstance> {
   const app = Fastify({ logger: false, bodyLimit: 512 * 1024 });
 
@@ -50,10 +70,9 @@ export async function buildApp(deps: AppDependencies): Promise<FastifyInstance> 
     credentials: true,
   });
 
-  const authRateLimiter = new SlidingWindowRateLimiter(30, 60_000);
+  const authRateLimiter = new SlidingWindowRateLimiter(60, 60_000);
   const apiRateLimiter = new SlidingWindowRateLimiter(300, 60_000);
 
-  // Security headers on every response
   app.addHook('onSend', async (_req, reply) => {
     reply.header('X-Content-Type-Options', 'nosniff');
     reply.header('X-Frame-Options', 'DENY');
@@ -62,7 +81,6 @@ export async function buildApp(deps: AppDependencies): Promise<FastifyInstance> 
     reply.header('Content-Security-Policy', "default-src 'none'; frame-ancestors 'none'");
   });
 
-  // Global rate limit
   app.addHook('onRequest', async (req, reply) => {
     const ip = req.ip || 'unknown';
     const isAuth = req.url.startsWith('/api/v1/auth/');
@@ -106,7 +124,6 @@ export async function buildApp(deps: AppDependencies): Promise<FastifyInstance> 
     if (authHeader?.startsWith('Bearer ')) {
       token = authHeader.slice(7).trim();
     } else if (req.cookies?.jm_access_token) {
-      // CSRF defense: cookie-authenticated mutating requests must include X-JeevMesh-CSRF header
       const mutating = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method);
       if (mutating && req.headers['x-jeevmesh-csrf'] !== '1') {
         reply.code(403).send({ error: 'CSRF_REQUIRED', message: 'Missing CSRF header' });
@@ -150,83 +167,20 @@ export async function buildApp(deps: AppDependencies): Promise<FastifyInstance> 
     };
   }
 
-  // Health probe
-  app.get('/health', async () => ({
-    status: 'ok',
-    service: 'jeevmesh-api',
-    timestamp: new Date().toISOString(),
-  }));
-
-  // ==================== AUTHENTICATION ====================
-
-  app.post('/api/v1/auth/register', async (req, reply) => {
-    const parsed = registerUserSchema.safeParse(req.body);
-    if (!parsed.success) {
-      return reply.code(400).send({ error: 'VALIDATION_ERROR', issues: parsed.error.issues });
-    }
-    const { email, password, fullName, role, tenantId } = parsed.data;
-    const normalizedEmail = email.toLowerCase();
-
-    // Prevent unauthenticated self-registration into privileged command/governance roles
-    const safeRole: UserRole = role === 'CITIZEN' ? 'CITIZEN' : 'CITIZEN';
-    if (role !== 'CITIZEN') {
-      return reply.code(403).send({
-        error: 'ROLE_RESTRICTED',
-        message: 'Public registration is restricted to CITIZEN accounts; privileged roles must be provisioned by an administrator.',
-      });
-    }
-
-    const existing = await deps.db.query<{ id: string }>(
-      'SELECT id FROM users WHERE email = $1',
-      [normalizedEmail]
-    );
-    if (existing.rows.length > 0) {
-      return reply.code(409).send({ error: 'EMAIL_EXISTS', message: 'Account already exists' });
-    }
-
-    const userId = randomUUID();
-    const pwHash = hashPassword(password);
-    await deps.db.query(
-      `INSERT INTO users (id, tenant_id, email, password_hash, full_name, role)
-       VALUES ($1, $2, $3, $4, $5, $6)`,
-      [userId, tenantId, normalizedEmail, pwHash, fullName, safeRole]
-    );
-
-    await recordAudit(tenantId, userId, safeRole, 'USER_REGISTERED', 'user', userId, {}, req.ip);
-
-    const accessToken = signJwt(
-      { sub: userId, email: normalizedEmail, fullName, role: safeRole, tenantId },
-      deps.security.accessSecret,
-      deps.security.accessTtlSeconds
-    );
-
-    return reply.code(201).send({
-      user: { id: userId, email: normalizedEmail, fullName, role: safeRole, tenantId },
-      accessToken,
-    });
-  });
-
-  app.post('/api/v1/auth/login', async (req, reply) => {
-    const parsed = loginSchema.safeParse(req.body);
-    if (!parsed.success) {
-      return reply.code(400).send({ error: 'VALIDATION_ERROR', issues: parsed.error.issues });
-    }
-    const normalizedEmail = parsed.data.email.toLowerCase();
-    const res = await deps.db.query<{
+  function issueSessionResponse(
+    reply: FastifyReply,
+    user: {
       id: string;
-      tenant_id: string;
       email: string;
-      password_hash: string;
       full_name: string;
       role: UserRole;
-      is_active: boolean;
-    }>('SELECT * FROM users WHERE email = $1', [normalizedEmail]);
-
-    const user = res.rows[0];
-    if (!user || !user.is_active || !verifyPassword(parsed.data.password, user.password_hash)) {
-      return reply.code(401).send({ error: 'INVALID_CREDENTIALS', message: 'Invalid email or password' });
+      tenant_id: string;
+      state_code?: string | null;
+      district_code?: string | null;
+      credential_id?: string | null;
+      facility_name?: string | null;
     }
-
+  ) {
     const accessToken = signJwt(
       {
         sub: user.id,
@@ -234,20 +188,14 @@ export async function buildApp(deps: AppDependencies): Promise<FastifyInstance> 
         fullName: user.full_name,
         role: user.role,
         tenantId: user.tenant_id,
+        stateCode: user.state_code ?? null,
+        districtCode: user.district_code ?? null,
+        credentialId: user.credential_id ?? null,
+        facilityName: user.facility_name ?? null,
       },
       deps.security.accessSecret,
       deps.security.accessTtlSeconds
     );
-
-    const refreshRaw = randomUUID() + randomUUID();
-    const refreshExpires = new Date(Date.now() + deps.security.refreshTtlSeconds * 1000);
-    await deps.db.query(
-      `INSERT INTO refresh_tokens (id, user_id, token_hash, expires_at)
-       VALUES ($1, $2, $3, $4)`,
-      [randomUUID(), user.id, hashToken(refreshRaw), refreshExpires.toISOString()]
-    );
-
-    await recordAudit(user.tenant_id, user.id, user.role, 'USER_LOGIN', 'session', user.id, {}, req.ip);
 
     reply.setCookie('jm_access_token', accessToken, {
       httpOnly: true,
@@ -264,22 +212,421 @@ export async function buildApp(deps: AppDependencies): Promise<FastifyInstance> 
         fullName: user.full_name,
         role: user.role,
         tenantId: user.tenant_id,
+        stateCode: user.state_code ?? null,
+        districtCode: user.district_code ?? null,
+        credentialId: user.credential_id ?? null,
+        facilityName: user.facility_name ?? null,
+        jurisdictionLevel: getJurisdictionLevel(user.role),
       },
       accessToken,
+    };
+  }
+
+  function buildGeoSqlFilter(
+    user: AuthTokenPayload,
+    alias = 'i',
+    startIdx = 2
+  ): { clause: string; params: unknown[] } {
+    const level = getJurisdictionLevel(user.role);
+    if (level === 'NATIONAL') {
+      return { clause: '', params: [] };
+    }
+    if (level === 'STATE') {
+      return {
+        clause: `AND ${alias}.state_code = $${startIdx}`,
+        params: [user.stateCode ?? '__NONE__'],
+      };
+    }
+    if (level === 'DISTRICT') {
+      return {
+        clause: `AND ${alias}.state_code = $${startIdx} AND ${alias}.district_code = $${startIdx + 1}`,
+        params: [user.stateCode ?? '__NONE__', user.districtCode ?? '__NONE__'],
+      };
+    }
+    return {
+      clause: `AND ${alias}.citizen_id = $${startIdx}`,
+      params: [user.sub],
+    };
+  }
+
+  // Health & Jurisdiction Directory
+  app.get('/health', async () => ({
+    status: 'ok',
+    service: 'jeevmesh-api',
+    erss112Mode: process.env.ERSS_112_GATEWAY_URL ? 'LIVE_GATEWAY' : 'SANDBOX_SIMULATED',
+    timestamp: new Date().toISOString(),
+  }));
+
+  app.get('/api/v1/jurisdictions', async () => {
+    const districts = getAllDistrictEntries();
+    return {
+      totalStates: INDIA_STATES_AND_UTS.filter((s) => s.kind === 'STATE').length,
+      totalUnionTerritories: INDIA_STATES_AND_UTS.filter((s) => s.kind === 'UNION_TERRITORY').length,
+      totalDistricts: districts.length,
+      statesAndUts: INDIA_STATES_AND_UTS.map((s) => ({
+        code: s.code,
+        name: s.name,
+        kind: s.kind,
+        districtCount: s.districts.length,
+      })),
+      districts,
+    };
+  });
+
+  // ==================== AUTHENTICATION ====================
+
+  app.post('/api/v1/auth/register', async (req, reply) => {
+    const parsed = registerUserSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return reply.code(400).send({ error: 'VALIDATION_ERROR', issues: parsed.error.issues });
+    }
+    const { email, password, fullName, role, tenantId } = parsed.data;
+    const normalizedEmail = email.toLowerCase();
+
+    if (role !== 'CITIZEN') {
+      return reply.code(403).send({
+        error: 'ROLE_RESTRICTED',
+        message: 'Public registration is restricted to CITIZEN accounts; clinical/ministry credentials require registry verification.',
+      });
+    }
+
+    const existing = await deps.db.query<{ id: string }>(
+      'SELECT id FROM users WHERE email = $1',
+      [normalizedEmail]
+    );
+    if (existing.rows.length > 0) {
+      return reply.code(409).send({ error: 'EMAIL_EXISTS', message: 'Account already exists' });
+    }
+
+    const userId = randomUUID();
+    const pwHash = hashPassword(password);
+    await deps.db.query(
+      `INSERT INTO users (id, tenant_id, email, password_hash, full_name, role, state_code, district_code)
+       VALUES ($1, $2, $3, $4, $5, 'CITIZEN', 'JH', 'JH-RANCHI')`,
+      [userId, tenantId, normalizedEmail, pwHash, fullName]
+    );
+
+    await recordAudit(tenantId, userId, 'CITIZEN', 'USER_REGISTERED', 'user', userId, {}, req.ip);
+
+    return reply.code(201).send(
+      issueSessionResponse(reply, {
+        id: userId,
+        email: normalizedEmail,
+        full_name: fullName,
+        role: 'CITIZEN',
+        tenant_id: tenantId,
+        state_code: 'JH',
+        district_code: 'JH-RANCHI',
+      })
+    );
+  });
+
+  // Citizen Aadhaar / ABHA OTP Step 1
+  app.post('/api/v1/auth/citizen/otp/request', async (req, reply) => {
+    const parsed = aadhaarOtpRequestSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return reply.code(400).send({ error: 'VALIDATION_ERROR', issues: parsed.error.issues });
+    }
+    const { idType, identifier, stateCode, districtCode, fullName } = parsed.data;
+    const idHash = hashSensitiveIdentifier(identifier, deps.security.accessSecret);
+    const masked = maskIdentifier(idType, identifier);
+    const otp = String(randomInt(100000, 999999));
+    const challengeId = randomUUID();
+    const expiresAt = new Date(Date.now() + 5 * 60_000).toISOString();
+
+    await deps.db.query(
+      `INSERT INTO otp_challenges (id, id_type, identifier_hash, masked_identity, otp_hash, state_code, district_code, full_name, expires_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+      [
+        challengeId,
+        idType,
+        idHash,
+        masked,
+        hashToken(otp),
+        stateCode,
+        districtCode,
+        fullName ?? null,
+        expiresAt,
+      ]
+    );
+
+    return reply.code(201).send({
+      challengeId,
+      idType,
+      maskedIdentity: masked,
+      expiresAt,
+      mode: 'UIDAI_ABDM_SANDBOX',
+      // Only exposed in non-production sandbox so developers/QA can complete OTP verification without UIDAI gateway keys
+      sandboxOtpHint: process.env.NODE_ENV === 'production' ? undefined : otp,
+      message: '6-digit verification OTP generated (Sandbox eKYC mode).',
+    });
+  });
+
+  // Citizen Aadhaar / ABHA OTP Step 2
+  app.post('/api/v1/auth/citizen/otp/verify', async (req, reply) => {
+    const parsed = aadhaarOtpVerifySchema.safeParse(req.body);
+    if (!parsed.success) {
+      return reply.code(400).send({ error: 'VALIDATION_ERROR', issues: parsed.error.issues });
+    }
+    const { challengeId, otp } = parsed.data;
+    const chRes = await deps.db.query<{
+      id: string;
+      id_type: string;
+      identifier_hash: string;
+      masked_identity: string;
+      otp_hash: string;
+      state_code: string;
+      district_code: string;
+      full_name: string | null;
+      expires_at: string;
+      consumed_at: string | null;
+    }>('SELECT * FROM otp_challenges WHERE id = $1', [challengeId]);
+
+    const ch = chRes.rows[0];
+    if (!ch || ch.consumed_at || new Date(ch.expires_at).getTime() < Date.now()) {
+      return reply.code(401).send({ error: 'OTP_EXPIRED', message: 'OTP challenge expired or already used' });
+    }
+    if (hashToken(otp) !== ch.otp_hash) {
+      return reply.code(401).send({ error: 'INVALID_OTP', message: 'Incorrect 6-digit OTP' });
+    }
+
+    await deps.db.query('UPDATE otp_challenges SET consumed_at = NOW() WHERE id = $1', [challengeId]);
+
+    const existing = await deps.db.query<{
+      id: string;
+      email: string;
+      full_name: string;
+      role: UserRole;
+      tenant_id: string;
+      state_code: string | null;
+      district_code: string | null;
+      credential_id: string | null;
+      facility_name: string | null;
+    }>('SELECT * FROM users WHERE aadhaar_abha_hash = $1', [ch.identifier_hash]);
+
+    let user = existing.rows[0];
+    if (!user) {
+      const userId = randomUUID();
+      const email = `citizen.${ch.identifier_hash.slice(0, 12)}@aadhaar.jeevmesh.local`;
+      const name = ch.full_name ?? `Citizen (${ch.masked_identity})`;
+      const pwHash = hashPassword(randomUUID());
+      await deps.db.query(
+        `INSERT INTO users (id, tenant_id, email, password_hash, full_name, role, state_code, district_code, credential_id, aadhaar_abha_hash, masked_identity)
+         VALUES ($1, 'india-health-grid', $2, $3, $4, 'CITIZEN', $5, $6, $7, $8, $9)`,
+        [
+          userId,
+          email,
+          pwHash,
+          name,
+          ch.state_code,
+          ch.district_code,
+          ch.masked_identity,
+          ch.identifier_hash,
+          ch.masked_identity,
+        ]
+      );
+      user = {
+        id: userId,
+        email,
+        full_name: name,
+        role: 'CITIZEN',
+        tenant_id: 'india-health-grid',
+        state_code: ch.state_code,
+        district_code: ch.district_code,
+        credential_id: ch.masked_identity,
+        facility_name: null,
+      };
+    }
+
+    await recordAudit(
+      user.tenant_id,
+      user.id,
+      'CITIZEN',
+      'CITIZEN_OTP_LOGIN',
+      'session',
+      user.id,
+      { idType: ch.id_type, maskedIdentity: ch.masked_identity },
+      req.ip
+    );
+
+    return issueSessionResponse(reply, user);
+  });
+
+  // Doctor Government Medical License Login
+  app.post('/api/v1/auth/doctor/login', async (req, reply) => {
+    const parsed = doctorLoginSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return reply.code(400).send({ error: 'VALIDATION_ERROR', issues: parsed.error.issues });
+    }
+    const licenseId = parsed.data.licenseId.toUpperCase();
+
+    const regRes = await deps.db.query<{
+      license_id: string;
+      council_name: string;
+      doctor_name: string;
+      specialty: string;
+      state_code: string;
+      district_code: string;
+      verified: boolean;
+    }>('SELECT * FROM medical_license_registry WHERE UPPER(license_id) = $1', [licenseId]);
+
+    const reg = regRes.rows[0];
+    if (!reg || !reg.verified) {
+      return reply.code(403).send({
+        error: 'LICENSE_NOT_VERIFIED',
+        message: 'Doctor Medical License ID is not verified in the government practitioner registry.',
+      });
+    }
+
+    const userRes = await deps.db.query<{
+      id: string;
+      email: string;
+      password_hash: string;
+      full_name: string;
+      role: UserRole;
+      tenant_id: string;
+      state_code: string | null;
+      district_code: string | null;
+      credential_id: string | null;
+      facility_name: string | null;
+      is_active: boolean;
+    }>(
+      "SELECT * FROM users WHERE UPPER(credential_id) = $1 AND role = 'DOCTOR'",
+      [licenseId]
+    );
+
+    const user = userRes.rows[0];
+    if (!user || !user.is_active || !verifyPassword(parsed.data.password, user.password_hash)) {
+      return reply.code(401).send({ error: 'INVALID_CREDENTIALS', message: 'Invalid doctor license credentials' });
+    }
+
+    await recordAudit(
+      user.tenant_id,
+      user.id,
+      'DOCTOR',
+      'DOCTOR_LICENSE_LOGIN',
+      'medical_license',
+      reg.license_id,
+      { council: reg.council_name, specialty: reg.specialty },
+      req.ip
+    );
+
+    return {
+      ...issueSessionResponse(reply, user),
+      medicalLicense: {
+        licenseId: reg.license_id,
+        councilName: reg.council_name,
+        specialty: reg.specialty,
+      },
+    };
+  });
+
+  // Specialized Role-Specific Login (Health Worker, Ambulance, PHC, District Hospital, State/Central Ministry)
+  app.post('/api/v1/auth/portal/login', async (req, reply) => {
+    const parsed = specializedPortalLoginSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return reply.code(400).send({ error: 'VALIDATION_ERROR', issues: parsed.error.issues });
+    }
+    const { role, credentialId, password } = parsed.data;
+    const normalized = credentialId.trim();
+
+    const userRes = await deps.db.query<{
+      id: string;
+      email: string;
+      password_hash: string;
+      full_name: string;
+      role: UserRole;
+      tenant_id: string;
+      state_code: string | null;
+      district_code: string | null;
+      credential_id: string | null;
+      facility_name: string | null;
+      is_active: boolean;
+    }>(
+      `SELECT * FROM users
+       WHERE role = $1 AND (UPPER(credential_id) = UPPER($2) OR LOWER(email) = LOWER($2))`,
+      [role, normalized]
+    );
+
+    const user = userRes.rows[0];
+    if (!user || !user.is_active || !verifyPassword(password, user.password_hash)) {
+      return reply.code(401).send({
+        error: 'INVALID_CREDENTIALS',
+        message: `Invalid ${role} credential ID or password`,
+      });
+    }
+
+    await recordAudit(
+      user.tenant_id,
+      user.id,
+      user.role,
+      'PORTAL_ROLE_LOGIN',
+      'session',
+      user.credential_id ?? user.id,
+      { stateCode: user.state_code, districtCode: user.district_code },
+      req.ip
+    );
+
+    return issueSessionResponse(reply, user);
+  });
+
+  // Standard Email/Password Login
+  app.post('/api/v1/auth/login', async (req, reply) => {
+    const parsed = loginSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return reply.code(400).send({ error: 'VALIDATION_ERROR', issues: parsed.error.issues });
+    }
+    const normalizedEmail = parsed.data.email.toLowerCase();
+    const res = await deps.db.query<{
+      id: string;
+      tenant_id: string;
+      email: string;
+      password_hash: string;
+      full_name: string;
+      role: UserRole;
+      state_code: string | null;
+      district_code: string | null;
+      credential_id: string | null;
+      facility_name: string | null;
+      is_active: boolean;
+    }>('SELECT * FROM users WHERE email = $1', [normalizedEmail]);
+
+    const user = res.rows[0];
+    if (!user || !user.is_active || !verifyPassword(parsed.data.password, user.password_hash)) {
+      return reply.code(401).send({ error: 'INVALID_CREDENTIALS', message: 'Invalid email or password' });
+    }
+
+    const refreshRaw = randomUUID() + randomUUID();
+    const refreshExpires = new Date(Date.now() + deps.security.refreshTtlSeconds * 1000);
+    await deps.db.query(
+      `INSERT INTO refresh_tokens (id, user_id, token_hash, expires_at)
+       VALUES ($1, $2, $3, $4)`,
+      [randomUUID(), user.id, hashToken(refreshRaw), refreshExpires.toISOString()]
+    );
+
+    await recordAudit(user.tenant_id, user.id, user.role, 'USER_LOGIN', 'session', user.id, {}, req.ip);
+
+    return {
+      ...issueSessionResponse(reply, user),
       refreshToken: refreshRaw,
     };
   });
 
   app.get('/api/v1/auth/me', { preHandler: requireAuth }, async (req) => {
-    return { user: req.authUser };
+    return {
+      user: {
+        ...req.authUser,
+        jurisdictionLevel: getJurisdictionLevel(req.authUser!.role),
+      },
+    };
   });
 
-  app.post('/api/v1/auth/logout', { preHandler: requireAuth }, async (req, reply) => {
+  app.post('/api/v1/auth/logout', { preHandler: requireAuth }, async (_req, reply) => {
     reply.clearCookie('jm_access_token', { path: '/' });
     return { ok: true };
   });
 
-  // ==================== CITIZEN SENTINEL PORTAL ====================
+  // ==================== CITIZEN SENTINEL & 112 SOS ====================
 
   app.get(
     '/api/v1/citizen/profile',
@@ -374,7 +721,6 @@ export async function buildApp(deps: AppDependencies): Promise<FastifyInstance> 
         return reply.code(400).send({ error: 'INVALID_ID' });
       }
       const u = req.authUser!;
-      // Strict IDOR guard: user_id = u.sub
       const del = await deps.db.query(
         'DELETE FROM emergency_contacts WHERE id = $1 AND user_id = $2 AND tenant_id = $3 RETURNING id',
         [contactId, u.sub, u.tenantId]
@@ -419,7 +765,7 @@ export async function buildApp(deps: AppDependencies): Promise<FastifyInstance> 
     }
   );
 
-  // Idempotent SOS / Offline Sync Incident Endpoint
+  // Idempotent SOS + ERSS-112 Connected Sync Endpoint
   app.post(
     '/api/v1/incidents/sync',
     { preHandler: requireCapability('citizen:sos:create') },
@@ -431,17 +777,19 @@ export async function buildApp(deps: AppDependencies): Promise<FastifyInstance> 
       const u = req.authUser!;
       const data = parsed.data;
 
-      // Enforce consent: strip location if consentGranted is false
+      const stateCode = data.stateCode ?? u.stateCode ?? 'JH';
+      const districtCode = data.districtCode ?? u.districtCode ?? 'JH-RANCHI';
       const loc = data.location && data.location.consentGranted ? data.location : undefined;
 
-      // Check idempotency key (tenant_id, client_event_id)
       const existing = await deps.db.query<{
         id: string;
         ack_id: string;
         ack_confirmed_at: string;
         citizen_id: string;
+        erss112_status: Erss112Status;
+        erss112_reference_id: string | null;
       }>(
-        'SELECT id, ack_id, ack_confirmed_at, citizen_id FROM incidents WHERE tenant_id = $1 AND client_event_id = $2',
+        'SELECT id, ack_id, ack_confirmed_at, citizen_id, erss112_status, erss112_reference_id FROM incidents WHERE tenant_id = $1 AND client_event_id = $2',
         [u.tenantId, data.clientEventId]
       );
 
@@ -454,6 +802,8 @@ export async function buildApp(deps: AppDependencies): Promise<FastifyInstance> 
           deduplicated: true,
           serverIncidentId: row.id,
           deliveryState: 'DELIVERED_CONFIRMED',
+          erss112Status: row.erss112_status,
+          erss112ReferenceId: row.erss112_reference_id,
           receipt: {
             ackId: row.ack_id,
             acknowledgedBy: 'jeevmesh-api-core',
@@ -468,23 +818,38 @@ export async function buildApp(deps: AppDependencies): Promise<FastifyInstance> 
       const ackId = `ack-${randomUUID().slice(0, 12)}`;
       const confirmedAt = new Date().toISOString();
 
+      let erss112Status: Erss112Status = 'NONE';
+      let erss112Ref: string | null = null;
+      if (data.connect112) {
+        erss112Status = process.env.ERSS_112_GATEWAY_URL
+          ? 'DISPATCHED_112_LIVE'
+          : 'DISPATCHED_112_SANDBOX';
+        erss112Ref = `ERSS112-${districtCode}-${serverIncidentId.slice(0, 8).toUpperCase()}`;
+      }
+
       await deps.db.query(
         `INSERT INTO incidents (
-          id, client_event_id, tenant_id, citizen_id, title, summary, severity, source, provenance,
+          id, client_event_id, tenant_id, citizen_id, state_code, district_code,
+          title, summary, severity, source, provenance,
           lifecycle_state, delivery_state, ack_id, ack_confirmed_at, acknowledged_by,
+          erss112_status, erss112_reference_id, erss112_dispatched_at,
           location_lat, location_lon, location_accuracy, location_consent,
           sensor_snapshot_summary, lamport_clock, created_at, updated_at, expires_at
         ) VALUES (
-          $1, $2, $3, $4, $5, $6, $7, $8, $9,
-          'OPEN', 'DELIVERED_CONFIRMED', $10, $11, 'jeevmesh-api-core',
-          $12, $13, $14, $15,
-          $16, $17, $18, NOW(), $19
+          $1, $2, $3, $4, $5, $6,
+          $7, $8, $9, $10, $11,
+          'OPEN', 'DELIVERED_CONFIRMED', $12, $13, 'jeevmesh-api-core',
+          $14, $15, $16,
+          $17, $18, $19, $20,
+          $21, $22, $23, NOW(), $24
         )`,
         [
           serverIncidentId,
           data.clientEventId,
           u.tenantId,
           u.sub,
+          stateCode,
+          districtCode,
           data.title,
           data.summary,
           data.severity,
@@ -492,6 +857,9 @@ export async function buildApp(deps: AppDependencies): Promise<FastifyInstance> 
           data.provenance,
           ackId,
           confirmedAt,
+          erss112Status,
+          erss112Ref,
+          data.connect112 ? confirmedAt : null,
           loc?.latitude ?? null,
           loc?.longitude ?? null,
           loc?.accuracyMeters ?? null,
@@ -503,6 +871,29 @@ export async function buildApp(deps: AppDependencies): Promise<FastifyInstance> 
         ]
       );
 
+      if (data.connect112 && erss112Ref) {
+        await deps.db.query(
+          `INSERT INTO erss_112_dispatches (id, incident_id, reference_id, state_code, district_code, mode, status, payload_json)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb)`,
+          [
+            randomUUID(),
+            serverIncidentId,
+            erss112Ref,
+            stateCode,
+            districtCode,
+            process.env.ERSS_112_GATEWAY_URL ? 'LIVE_GATEWAY' : 'SANDBOX_SIMULATED',
+            erss112Status,
+            JSON.stringify({
+              serviceNumber: '112',
+              severity: data.severity,
+              stateCode,
+              districtCode,
+              hasConsentCoordinates: Boolean(loc),
+            }),
+          ]
+        );
+      }
+
       await deps.db.query(
         `INSERT INTO incident_events (id, incident_id, tenant_id, actor_user_id, event_type, detail_json)
          VALUES ($1, $2, $3, $4, 'CREATED_AND_CONFIRMED', $5::jsonb)`,
@@ -511,7 +902,7 @@ export async function buildApp(deps: AppDependencies): Promise<FastifyInstance> 
           serverIncidentId,
           u.tenantId,
           u.sub,
-          JSON.stringify({ source: data.source, provenance: data.provenance }),
+          JSON.stringify({ source: data.source, provenance: data.provenance, erss112Ref }),
         ]
       );
 
@@ -522,7 +913,7 @@ export async function buildApp(deps: AppDependencies): Promise<FastifyInstance> 
         'INCIDENT_SYNCED',
         'incident',
         serverIncidentId,
-        { clientEventId: data.clientEventId, severity: data.severity },
+        { clientEventId: data.clientEventId, severity: data.severity, stateCode, districtCode, erss112Ref },
         req.ip
       );
 
@@ -530,6 +921,8 @@ export async function buildApp(deps: AppDependencies): Promise<FastifyInstance> 
         deduplicated: false,
         serverIncidentId,
         deliveryState: 'DELIVERED_CONFIRMED',
+        erss112Status,
+        erss112ReferenceId: erss112Ref,
         receipt: {
           ackId,
           acknowledgedBy: 'jeevmesh-api-core',
@@ -541,7 +934,6 @@ export async function buildApp(deps: AppDependencies): Promise<FastifyInstance> 
     }
   );
 
-  // Citizen's own incident history (strict owner check)
   app.get(
     '/api/v1/citizen/incidents',
     { preHandler: requireCapability('citizen:sos:create') },
@@ -555,14 +947,13 @@ export async function buildApp(deps: AppDependencies): Promise<FastifyInstance> 
     }
   );
 
-  // GDPR-style Data Export & Account Deletion
   app.get(
     '/api/v1/citizen/export',
     { preHandler: requireCapability('citizen:account:export') },
     async (req) => {
       const u = req.authUser!;
       const [userRes, profileRes, contactsRes, permsRes, incRes] = await Promise.all([
-        deps.db.query('SELECT id, tenant_id, email, full_name, role, created_at FROM users WHERE id = $1', [u.sub]),
+        deps.db.query('SELECT id, tenant_id, email, full_name, role, state_code, district_code, masked_identity, created_at FROM users WHERE id = $1', [u.sub]),
         deps.db.query('SELECT * FROM emergency_profiles WHERE user_id = $1', [u.sub]),
         deps.db.query('SELECT * FROM emergency_contacts WHERE user_id = $1', [u.sub]),
         deps.db.query('SELECT * FROM user_permissions WHERE user_id = $1', [u.sub]),
@@ -592,26 +983,51 @@ export async function buildApp(deps: AppDependencies): Promise<FastifyInstance> 
     }
   );
 
-  // ==================== RESPONDER MESH & EMERGENCY COMMAND ====================
+  // ==================== GEO-SCOPED INCIDENTS, 112 DISPATCH & MINISTRY ====================
 
   app.get(
     '/api/v1/incidents',
     { preHandler: requireCapability('responder:incidents:read') },
     async (req) => {
       const u = req.authUser!;
+      const geo = buildGeoSqlFilter(u, 'i', 2);
       const res = await deps.db.query(
         `SELECT i.*, u.full_name AS citizen_name, r.full_name AS responder_name
          FROM incidents i
          JOIN users u ON u.id = i.citizen_id
          LEFT JOIN users r ON r.id = i.assigned_responder_id
-         WHERE i.tenant_id = $1
+         WHERE i.tenant_id = $1 ${geo.clause}
          ORDER BY
            CASE i.severity WHEN 'CRITICAL' THEN 1 WHEN 'HIGH' THEN 2 WHEN 'MEDIUM' THEN 3 ELSE 4 END,
            i.created_at DESC
-         LIMIT 200`,
-        [u.tenantId]
+         LIMIT 300`,
+        [u.tenantId, ...geo.params]
       );
-      return { incidents: res.rows };
+      return {
+        jurisdictionLevel: getJurisdictionLevel(u.role),
+        stateCode: u.stateCode ?? null,
+        districtCode: u.districtCode ?? null,
+        incidents: res.rows,
+      };
+    }
+  );
+
+  app.get(
+    '/api/v1/erss112/dispatches',
+    { preHandler: requireCapability('responder:incidents:read') },
+    async (req) => {
+      const u = req.authUser!;
+      const geo = buildGeoSqlFilter(u, 'i', 2);
+      const res = await deps.db.query(
+        `SELECT d.*, i.title, i.severity, i.lifecycle_state
+         FROM erss_112_dispatches d
+         JOIN incidents i ON i.id = d.incident_id
+         WHERE i.tenant_id = $1 ${geo.clause}
+         ORDER BY d.dispatched_at DESC
+         LIMIT 200`,
+        [u.tenantId, ...geo.params]
+      );
+      return { dispatches: res.rows };
     }
   );
 
@@ -630,39 +1046,74 @@ export async function buildApp(deps: AppDependencies): Promise<FastifyInstance> 
       const u = req.authUser!;
 
       if (parsed.data.assignedResponderId && !hasCapability(u.role, 'command:incidents:allocate')) {
-        return reply.code(403).send({ error: 'FORBIDDEN', message: 'Only COMMANDER can allocate responders' });
+        return reply.code(403).send({ error: 'FORBIDDEN', message: 'Role cannot allocate responders' });
       }
       if (parsed.data.severity && !hasCapability(u.role, 'command:incidents:prioritize')) {
-        return reply.code(403).send({ error: 'FORBIDDEN', message: 'Only COMMANDER can reprioritize severity' });
+        return reply.code(403).send({ error: 'FORBIDDEN', message: 'Role cannot reprioritize severity' });
       }
 
       const existing = await deps.db.query<{
         id: string;
+        citizen_id: string;
+        state_code: string | null;
+        district_code: string | null;
         lifecycle_state: string;
         severity: string;
         assigned_responder_id: string | null;
-      }>('SELECT id, lifecycle_state, severity, assigned_responder_id FROM incidents WHERE id = $1 AND tenant_id = $2', [
-        incidentId,
-        u.tenantId,
-      ]);
+      }>(
+        'SELECT id, citizen_id, state_code, district_code, lifecycle_state, severity, assigned_responder_id FROM incidents WHERE id = $1 AND tenant_id = $2',
+        [incidentId, u.tenantId]
+      );
       const current = existing.rows[0];
       if (!current) {
         return reply.code(404).send({ error: 'NOT_FOUND' });
       }
 
+      // Enforce strict District / State / National jurisdiction boundary
       if (
-        !canTransitionLifecycleState(
-          current.lifecycle_state as never,
-          parsed.data.lifecycleState
+        !canAccessRecordJurisdiction(
+          {
+            role: u.role,
+            userId: u.sub,
+            stateCode: u.stateCode,
+            districtCode: u.districtCode,
+          },
+          {
+            citizenId: current.citizen_id,
+            stateCode: current.state_code,
+            districtCode: current.district_code,
+          }
         )
       ) {
+        await recordAudit(
+          u.tenantId,
+          u.sub,
+          u.role,
+          'JURISDICTION_BLOCKED',
+          'incident',
+          incidentId,
+          { targetState: current.state_code, targetDistrict: current.district_code },
+          req.ip
+        );
+        return reply.code(403).send({
+          error: 'JURISDICTION_FORBIDDEN',
+          message: 'Incident belongs to another district or state outside your authorized jurisdiction.',
+        });
+      }
+
+      if (!canTransitionLifecycleState(current.lifecycle_state as never, parsed.data.lifecycleState)) {
         return reply.code(409).send({
           error: 'INVALID_LIFECYCLE_TRANSITION',
           message: `Cannot transition ${current.lifecycle_state} -> ${parsed.data.lifecycleState}`,
         });
       }
 
-      const nextResponder = parsed.data.assignedResponderId ?? current.assigned_responder_id ?? (parsed.data.lifecycleState === 'ACKNOWLEDGED' && u.role === 'RESPONDER' ? u.sub : null);
+      const responderEligible =
+        u.role === 'RESPONDER' || u.role === 'AMBULANCE_OPERATOR' || u.role === 'HEALTH_WORKER';
+      const nextResponder =
+        parsed.data.assignedResponderId ??
+        current.assigned_responder_id ??
+        (parsed.data.lifecycleState === 'ACKNOWLEDGED' && responderEligible ? u.sub : null);
       const nextSeverity = parsed.data.severity ?? current.severity;
 
       await deps.db.query(
@@ -708,12 +1159,13 @@ export async function buildApp(deps: AppDependencies): Promise<FastifyInstance> 
     { preHandler: requireCapability('responder:incidents:read') },
     async (req) => {
       const u = req.authUser!;
+      const geo = buildGeoSqlFilter(u, 'u', 2);
       const res = await deps.db.query(
-        `SELECT rs.*, u.full_name, u.email
+        `SELECT rs.*, u.full_name, u.email, u.role, u.state_code, u.district_code
          FROM responder_status rs
          JOIN users u ON u.id = rs.user_id
-         WHERE rs.tenant_id = $1`,
-        [u.tenantId]
+         WHERE rs.tenant_id = $1 ${geo.clause}`,
+        [u.tenantId, ...geo.params]
       );
       return { responders: res.rows };
     }
@@ -841,14 +1293,22 @@ export async function buildApp(deps: AppDependencies): Promise<FastifyInstance> 
     }
   );
 
-  // ==================== PUBLIC HEALTH & INSTITUTIONAL ANALYTICS ====================
+  // ==================== PUBLIC HEALTH & MINISTRY ANALYTICS ====================
 
   app.get(
     '/api/v1/analytics/summary',
     { preHandler: requireCapability('analytics:aggregated:read') },
     async (req) => {
       const u = req.authUser!;
-      const [totalsRes, bySeverityRes, bySourceRes, byProvenanceRes] = await Promise.all([
+      const level = getJurisdictionLevel(u.role);
+      // HEALTH_ANALYST has national/tenant aggregate read; STATE_MINISTRY / DISTRICT_HOSPITAL respect their geo scope
+      const geo =
+        u.role === 'HEALTH_ANALYST' || level === 'NATIONAL'
+          ? { clause: '', params: [] }
+          : buildGeoSqlFilter(u, 'incidents', 2);
+
+      const queryParams = [u.tenantId, ...geo.params];
+      const [totalsRes, bySeverityRes, bySourceRes, byProvenanceRes, byStateRes] = await Promise.all([
         deps.db.query<{
           total_incidents: number;
           resolved_count: number;
@@ -858,27 +1318,31 @@ export async function buildApp(deps: AppDependencies): Promise<FastifyInstance> 
                   SUM(CASE WHEN lifecycle_state = 'RESOLVED' THEN 1 ELSE 0 END)::int AS resolved_count,
                   AVG(EXTRACT(EPOCH FROM (ack_confirmed_at - created_at))) FILTER (WHERE ack_confirmed_at IS NOT NULL) AS avg_ack_seconds
            FROM incidents
-           WHERE tenant_id = $1`,
-          [u.tenantId]
+           WHERE tenant_id = $1 ${geo.clause}`,
+          queryParams
         ),
         deps.db.query<{ severity: string; count: number }>(
           `SELECT severity, COUNT(*)::int AS count
-           FROM incidents WHERE tenant_id = $1 GROUP BY severity`,
-          [u.tenantId]
+           FROM incidents WHERE tenant_id = $1 ${geo.clause} GROUP BY severity`,
+          queryParams
         ),
         deps.db.query<{ source: string; count: number }>(
           `SELECT source, COUNT(*)::int AS count
-           FROM incidents WHERE tenant_id = $1 GROUP BY source`,
-          [u.tenantId]
+           FROM incidents WHERE tenant_id = $1 ${geo.clause} GROUP BY source`,
+          queryParams
         ),
         deps.db.query<{ provenance: string; count: number }>(
           `SELECT provenance, COUNT(*)::int AS count
-           FROM incidents WHERE tenant_id = $1 GROUP BY provenance`,
-          [u.tenantId]
+           FROM incidents WHERE tenant_id = $1 ${geo.clause} GROUP BY provenance`,
+          queryParams
+        ),
+        deps.db.query<{ state_code: string | null; count: number }>(
+          `SELECT state_code, COUNT(*)::int AS count
+           FROM incidents WHERE tenant_id = $1 ${geo.clause} GROUP BY state_code ORDER BY count DESC`,
+          queryParams
         ),
       ]);
 
-      // Privacy-preserving k-anonymity suppression (k=3) on granular breakdowns
       const kThreshold = 3;
       const suppressSmallBuckets = <T extends { count: number }>(rows: T[]) =>
         rows.map((r) => ({
@@ -890,10 +1354,14 @@ export async function buildApp(deps: AppDependencies): Promise<FastifyInstance> 
       return {
         privacyNotice: `Privacy-preserving aggregate view: cohorts with 1-${kThreshold - 1} records are suppressed (k=${kThreshold}). Zero PII is exposed.`,
         kAnonymityThreshold: kThreshold,
+        jurisdictionScope: level,
+        stateCode: u.stateCode ?? null,
+        districtCode: u.districtCode ?? null,
         totals: totalsRes.rows[0] ?? { total_incidents: 0, resolved_count: 0, avg_ack_seconds: null },
         bySeverity: suppressSmallBuckets(bySeverityRes.rows),
         bySource: suppressSmallBuckets(bySourceRes.rows),
         byProvenance: byProvenanceRes.rows,
+        byState: byStateRes.rows,
       };
     }
   );

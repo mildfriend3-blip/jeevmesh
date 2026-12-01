@@ -1,7 +1,7 @@
 'use client';
 
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import type { DeliveryReceipt, IncidentRecord } from '@jeevmesh/shared';
+import type { DeliveryReceipt, Erss112Status, IncidentRecord } from '@jeevmesh/shared';
 import { apiRequest, OfflineTransportError, type AuthUser } from '@/lib/api';
 import {
   loadLocalIncidents,
@@ -123,6 +123,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           const res = await apiRequest<{
             serverIncidentId: string;
             deliveryState: 'DELIVERED_CONFIRMED';
+            erss112Status?: Erss112Status;
+            erss112ReferenceId?: string;
             receipt: DeliveryReceipt;
           }>('/api/v1/incidents/sync', {
             method: 'POST',
@@ -135,6 +137,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               severity: inc.severity,
               source: inc.source,
               provenance: inc.provenance,
+              stateCode: inc.stateCode,
+              districtCode: inc.districtCode,
+              connect112: inc.erss112Status !== 'NONE',
               location: inc.location,
               sensorSnapshotSummary: inc.sensorSnapshotSummary,
               lamportClock: inc.lamportClock,
@@ -146,7 +151,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             inc.clientEventId,
             'DELIVERED_CONFIRMED',
             res.serverIncidentId,
-            res.receipt
+            res.receipt,
+            res.erss112Status,
+            res.erss112ReferenceId
           );
           synced += 1;
         } catch (err) {

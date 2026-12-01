@@ -21,6 +21,10 @@ interface ApiIncidentRow {
   provenance: DataProvenance;
   lifecycle_state: IncidentLifecycleState;
   delivery_state: string;
+  state_code: string | null;
+  district_code: string | null;
+  erss112_status: string | null;
+  erss112_reference_id: string | null;
   citizen_name: string;
   responder_name: string | null;
   location_lat: number | null;
@@ -109,7 +113,10 @@ export default function ResponderPortalPage() {
           <button
             type="button"
             onClick={() => void toggleAvailability()}
-            disabled={!token || user?.role !== 'RESPONDER'}
+            disabled={
+              !token ||
+              !['RESPONDER', 'AMBULANCE_OPERATOR', 'HEALTH_WORKER'].includes(user?.role ?? '')
+            }
             className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold disabled:opacity-50 ${
               available
                 ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
@@ -131,8 +138,18 @@ export default function ResponderPortalPage() {
 
       {!token && (
         <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-xs">
-          Sign in with a <strong>RESPONDER</strong> or <strong>COMMANDER</strong> account on the Overview
-          page to inspect incoming tenant incidents.
+          Sign in as a <strong>DOCTOR</strong> (NMC ID), <strong>HEALTH_WORKER</strong>,{' '}
+          <strong>AMBULANCE_OPERATOR</strong>, <strong>HEALTH_CENTRE</strong>, or{' '}
+          <strong>RESPONDER</strong> on Overview to inspect district-scoped incidents.
+        </div>
+      )}
+
+      {user && (
+        <div className="rounded-xl border border-jm-brand/30 bg-jm-brand/10 px-4 py-2.5 text-xs">
+          <strong>Authorized Scope:</strong> {user.jurisdictionLevel ?? 'DISTRICT'} ·{' '}
+          {user.stateCode ? `State ${user.stateCode}` : 'All India'}
+          {user.districtCode ? ` · District ${user.districtCode}` : ''}
+          {user.credentialId ? ` · Credential: ${user.credentialId}` : ''}
         </div>
       )}
 
@@ -165,6 +182,16 @@ export default function ResponderPortalPage() {
               <div className="flex flex-wrap items-center gap-3 text-xs text-jm-muted">
                 <span>Citizen: {inc.citizen_name}</span>
                 <span>Source: {inc.source}</span>
+                {inc.district_code && (
+                  <span className="font-mono">
+                    {inc.state_code}/{inc.district_code}
+                  </span>
+                )}
+                {inc.erss112_reference_id && (
+                  <span className="rounded bg-red-500/15 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-red-500">
+                    112: {inc.erss112_reference_id}
+                  </span>
+                )}
                 {inc.location_consent && inc.location_lat !== null && inc.location_lon !== null ? (
                   <span className="inline-flex items-center gap-1 font-mono text-jm-brand">
                     <MapPin className="h-3 w-3" />

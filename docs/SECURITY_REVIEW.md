@@ -3,7 +3,12 @@
 ## Implemented Controls
 1. **Authentication & Password Storage:** `scrypt` key derivation with per-user 16-byte random salt and `timingSafeEqual` comparison; HS256 JWT with short-lived access tokens (`900s`) and hashed refresh tokens in PostgreSQL.
 2. **Role-Based Access Control (RBAC):** Five distinct roles (`CITIZEN`, `RESPONDER`, `COMMANDER`, `GOVERNANCE_ADMIN`, `HEALTH_ANALYST`) enforced via `requireCapability(...)` pre-handlers. Public registration cannot mint elevated roles (`403 ROLE_RESTRICTED`).
-3. **Tenant Isolation & IDOR Defense:** Every SQL query scopes by `tenant_id` from the verified JWT, and citizen endpoints scope by `citizen_id = req.authUser.sub`.
+3. **Tenant Isolation, Geo-Jurisdiction Isolation & IDOR Defense:**
+   - Every SQL query scopes by `tenant_id` from the verified JWT.
+   - `DISTRICT_HOSPITAL`, `HEALTH_CENTRE`, `DOCTOR`, `HEALTH_WORKER`, and `AMBULANCE_OPERATOR` are strictly filtered to `state_code` + `district_code` (`403 JURISDICTION_FORBIDDEN` on cross-district mutation attempts).
+   - `STATE_MINISTRY` is strictly filtered to `state_code` across all districts in that State/UT.
+   - `CENTRAL_MINISTRY` holds national visibility across all 28 States, 8 Union Territories, and all districts.
+   - Citizen endpoints scope by `citizen_id = req.authUser.sub`, and Aadhaar/ABHA identifiers are stored only as salted SHA-256 hashes + masked last-4 tails (`XXXX-XXXX-1234`).
 4. **Input Validation & Injection Defense:** All request bodies and UUID path params are validated with Zod schemas; all database queries use parameterized `$1, $2...` bindings.
 5. **CSRF, XSS & Security Headers:** Cookie-authenticated mutations require `X-JeevMesh-CSRF: 1`; responses enforce `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, restrictive `Permissions-Policy`, and `Content-Security-Policy`.
 6. **Encryption at Rest & In Transit:**

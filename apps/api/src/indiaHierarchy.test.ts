@@ -1,0 +1,222 @@
+import { describe, it, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { createDatabase, runMigrations, type DatabaseClient } from './db.js';
+import { seedDemoData } from './seed.js';
+import { buildApp } from './server.js';
+import type { FastifyInstance } from 'fastify';
+
+describe('@jeevmesh/api India hierarchy, role-specific logins & ERSS-112', () => {
+  let db: DatabaseClient;
+  let app: FastifyInstance;
+
+  before(async () => {
+    db = await createDatabase({ driver: 'pglite' });
+    await runMigrations(db);
+    await seedDemoData(db);
+    app = await buildApp({
+      db,
+      corsOrigin: '*',
+      security: {
+        accessSecret: 'india-hierarchy-test-secret-32-bytes',
+        refreshSecret: 'india-hierarchy-refresh-secret-32-bytes',
+        accessTtlSeconds: 900,
+        refreshTtlSeconds: 3600,
+        cookieSecure: false,
+      },
+    });
+  });
+
+  after(async () => {
+    await app.close();
+    await db.close();
+  });
+
+  it('provisions logins for all 28 States + 8 UTs and ~785+ District Hospitals', async () => {
+    const dir = await app.inject({ method: 'GET', url: '/api/v1/jurisdictions' });
+    assert.equal(dir.statusCode, 200);
+    const body = dir.json();
+    assert.equal(body.totalStates, 28);
+    assert.equal(body.totalUnionTerritories, 8);
+    assert.ok(body.totalDistricts >= 780);
+
+    // Spot-check logins across distant states/UTs (Jharkhand, Maharashtra, Ladakh, Kerala)
+    for (const cred of ['HOSP-JH-RANCHI', 'HOSP-MH-PUNE', 'HOSP-LA-LEH', 'HOSP-KL-ERNAKULAM']) {
+      const r = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/portal/login',
+        payload: {
+          role: 'DISTRICT_HOSPITAL',
+          credentialId: cred,
+          password: 'JeevMeshDemo!2026',
+        },
+      });
+      assert.equal(r.statusCode, 200, `Expected 200 for ${cred}`);
+    }
+
+    for (const stCred of ['STATE-JH', 'STATE-MH', 'STATE-DL', 'STATE-TN']) {
+      const r = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/portal/login',
+        payload: {
+          role: 'STATE_MINISTRY',
+          credentialId: stCred,
+          password: 'JeevMeshDemo!2026',
+        },
+      });
+      assert.equal(r.statusCode, 200, `Expected 200 for ${stCred}`);
+    }
+  });
+
+  it('authenticates Citizens via Aadhaar/ABHA OTP without exposing raw Aadhaar and links 112 SOS', async () => {
+    const reqOtp = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/citizen/otp/request',
+      payload: {
+        idType: 'AADHAAR',
+        identifier: '412398765432',
+        stateCode: 'JH',
+        districtCode: 'JH-RANCHI',
+        fullName: 'Kiran Oraon',
+      },
+    });
+    assert.equal(reqOtp.statusCode, 201);
+    const { challengeId, sandboxOtpHint, maskedIdentity } = reqOtp.json();
+    assert.equal(maskedIdentity, 'XXXX-XXXX-5432');
+    assert.ok(sandboxOtpHint);
+
+    const verifyOtp = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/citizen/otp/verify',
+      payload: { challengeId, otp: sandboxOtpHint },
+    });
+    assert.equal(verifyOtp.statusCode, 200);
+    const citizenToken = verifyOtp.json().accessToken as string;
+
+    const now = new Date();
+    const sos112 = await app.inject({
+      method: 'POST',
+      url: '/api/v1/incidents/sync',
+      headers: { authorization: `Bearer ${citizenToken}` },
+      payload: {
+        clientEventId: randomUUID(),
+        title: '112 Road Emergency SOS',
+        summary: 'Citizen triggered internet + 112 SOS',
+        severity: 'CRITICAL',
+        source: 'MANUAL_SOS',
+        provenance: 'LIVE_VERIFIED',
+        stateCode: 'JH',
+        districtCode: 'JH-RANCHI',
+        connect112: true,
+        lamportClock: 1,
+        createdAt: now.toISOString(),
+        expiresAt: new Date(now.getTime() + 3600_000).toISOString(),
+      },
+    });
+    assert.equal(sos112.statusCode, 201);
+    assert.equal(sos112.json().erss112Status, 'DISPATCHED_112_SANDBOX');
+    assert.match(sos112.json().erss112ReferenceId, /^ERSS112-JH-RANCHI-/);
+  });
+
+  it('verifies Doctor NMC license registry, Health Worker, and Ambulance Operator logins', async () => {
+    const badDoc = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/doctor/login',
+      payload: { licenseId: 'FAKE-999999', password: 'JeevMeshDemo!2026' },
+    });
+    assert.equal(badDoc.statusCode, 403);
+
+    const goodDoc = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/doctor/login',
+      payload: { licenseId: 'NMC-JH-2026-1042', password: 'JeevMeshDemo!2026' },
+    });
+    assert.equal(goodDoc.statusCode, 200);
+    assert.equal(goodDoc.json().user.role, 'DOCTOR');
+
+    const hw = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/portal/login',
+      payload: { role: 'HEALTH_WORKER', credentialId: 'HW-JH-RANCHI-01', password: 'JeevMeshDemo!2026' },
+    });
+    assert.equal(hw.statusCode, 200);
+
+    const amb = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/portal/login',
+      payload: { role: 'AMBULANCE_OPERATOR', credentialId: 'AMB-112-JH-09', password: 'JeevMeshDemo!2026' },
+    });
+    assert.equal(amb.statusCode, 200);
+  });
+
+  it('strictly isolates District Hospital, State Ministry, and Central Ministry visibility', async () => {
+    const loginPortal = async (role: string, credentialId: string) => {
+      const r = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/portal/login',
+        payload: { role, credentialId, password: 'JeevMeshDemo!2026' },
+      });
+      assert.equal(r.statusCode, 200);
+      return r.json().accessToken as string;
+    };
+
+    const ranchiHospToken = await loginPortal('DISTRICT_HOSPITAL', 'HOSP-JH-RANCHI');
+    const jhMinistryToken = await loginPortal('STATE_MINISTRY', 'STATE-JH');
+    const centralToken = await loginPortal('CENTRAL_MINISTRY', 'MOHFW-CENTRAL-IN');
+
+    // Ranchi District Hospital sees ONLY JH-RANCHI (never JH-DHANBAD or MH-PUNE)
+    const ranchiRes = await app.inject({
+      method: 'GET',
+      url: '/api/v1/incidents',
+      headers: { authorization: `Bearer ${ranchiHospToken}` },
+    });
+    const ranchiIncidents = ranchiRes.json().incidents as Array<{
+      id: string;
+      district_code: string;
+      state_code: string;
+    }>;
+    assert.ok(ranchiIncidents.length >= 1);
+    assert.ok(ranchiIncidents.every((i) => i.district_code === 'JH-RANCHI' && i.state_code === 'JH'));
+
+    // Jharkhand State Ministry sees BOTH JH-RANCHI and JH-DHANBAD, but zero MH or DL records
+    const jhRes = await app.inject({
+      method: 'GET',
+      url: '/api/v1/incidents',
+      headers: { authorization: `Bearer ${jhMinistryToken}` },
+    });
+    const jhIncidents = jhRes.json().incidents as Array<{
+      id: string;
+      district_code: string;
+      state_code: string;
+    }>;
+    const jhDistricts = new Set(jhIncidents.map((i) => i.district_code));
+    assert.ok(jhDistricts.has('JH-RANCHI'));
+    assert.ok(jhDistricts.has('JH-DHANBAD'));
+    assert.ok(jhIncidents.every((i) => i.state_code === 'JH'));
+
+    // Central Ministry sees ALL States & UTs (JH, MH, DL)
+    const centralRes = await app.inject({
+      method: 'GET',
+      url: '/api/v1/incidents',
+      headers: { authorization: `Bearer ${centralToken}` },
+    });
+    const centralStates = new Set(
+      (centralRes.json().incidents as Array<{ state_code: string }>).map((i) => i.state_code)
+    );
+    assert.ok(centralStates.has('JH'));
+    assert.ok(centralStates.has('MH'));
+    assert.ok(centralStates.has('DL'));
+
+    // Ranchi Hospital attempting to mutate a Dhanbad incident must get 403 JURISDICTION_FORBIDDEN
+    const dhanbadInc = jhIncidents.find((i) => i.district_code === 'JH-DHANBAD');
+    assert.ok(dhanbadInc);
+    const crossDistrictMutate = await app.inject({
+      method: 'PATCH',
+      url: `/api/v1/incidents/${dhanbadInc.id}/status`,
+      headers: { authorization: `Bearer ${ranchiHospToken}` },
+      payload: { lifecycleState: 'ACKNOWLEDGED' },
+    });
+    assert.equal(crossDistrictMutate.statusCode, 403);
+    assert.equal(crossDistrictMutate.json().error, 'JURISDICTION_FORBIDDEN');
+  });
+});

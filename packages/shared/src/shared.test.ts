@@ -1,13 +1,66 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  INDIA_STATES_AND_UTS,
   assertDeliveryTransition,
+  canAccessRecordJurisdiction,
   canTransitionDeliveryState,
+  getAllDistrictEntries,
   hasCapability,
   resolveLifecycleConflict,
 } from './index.js';
 
 describe('@jeevmesh/shared state machine & RBAC', () => {
+  it('covers all 28 States + 8 UTs (36 total) and ~785+ districts', () => {
+    const states = INDIA_STATES_AND_UTS.filter((s) => s.kind === 'STATE');
+    const uts = INDIA_STATES_AND_UTS.filter((s) => s.kind === 'UNION_TERRITORY');
+    const districts = getAllDistrictEntries();
+    assert.equal(states.length, 28);
+    assert.equal(uts.length, 8);
+    assert.ok(districts.length >= 780, `Expected >= 780 districts, got ${districts.length}`);
+  });
+
+  it('enforces strict District, State, and Central Ministry jurisdiction isolation', () => {
+    const ranchiHospital = {
+      role: 'DISTRICT_HOSPITAL' as const,
+      userId: 'hosp-1',
+      stateCode: 'JH',
+      districtCode: 'JH-RANCHI',
+    };
+    const jhMinistry = {
+      role: 'STATE_MINISTRY' as const,
+      userId: 'state-jh',
+      stateCode: 'JH',
+      districtCode: null,
+    };
+    const centralMinistry = {
+      role: 'CENTRAL_MINISTRY' as const,
+      userId: 'central-mohfw',
+      stateCode: null,
+      districtCode: null,
+    };
+
+    assert.equal(
+      canAccessRecordJurisdiction(ranchiHospital, { stateCode: 'JH', districtCode: 'JH-RANCHI' }),
+      true
+    );
+    assert.equal(
+      canAccessRecordJurisdiction(ranchiHospital, { stateCode: 'JH', districtCode: 'JH-DHANBAD' }),
+      false
+    );
+    assert.equal(
+      canAccessRecordJurisdiction(jhMinistry, { stateCode: 'JH', districtCode: 'JH-DHANBAD' }),
+      true
+    );
+    assert.equal(
+      canAccessRecordJurisdiction(jhMinistry, { stateCode: 'MH', districtCode: 'MH-PUNE' }),
+      false
+    );
+    assert.equal(
+      canAccessRecordJurisdiction(centralMinistry, { stateCode: 'MH', districtCode: 'MH-PUNE' }),
+      true
+    );
+  });
   it('blocks DELIVERED_CONFIRMED without a verified receipt', () => {
     assert.equal(canTransitionDeliveryState('SENDING', 'DELIVERED_CONFIRMED'), false);
     assert.throws(() => assertDeliveryTransition('SENDING', 'DELIVERED_CONFIRMED'));

@@ -38,12 +38,31 @@ export type DataProvenance = (typeof DATA_PROVENANCES)[number];
 
 export const USER_ROLES = [
   'CITIZEN',
+  'HEALTH_WORKER',
+  'DOCTOR',
+  'AMBULANCE_OPERATOR',
+  'HEALTH_CENTRE',
+  'DISTRICT_HOSPITAL',
+  'STATE_MINISTRY',
+  'CENTRAL_MINISTRY',
   'RESPONDER',
   'COMMANDER',
   'GOVERNANCE_ADMIN',
   'HEALTH_ANALYST',
 ] as const;
 export type UserRole = (typeof USER_ROLES)[number];
+
+export const JURISDICTION_LEVELS = ['SELF', 'DISTRICT', 'STATE', 'NATIONAL'] as const;
+export type JurisdictionLevel = (typeof JURISDICTION_LEVELS)[number];
+
+export const ERSS_112_STATUSES = [
+  'NONE',
+  'QUEUED_FOR_112',
+  'DISPATCHED_112_SANDBOX',
+  'DISPATCHED_112_LIVE',
+  'DIAL_112_FALLBACK',
+] as const;
+export type Erss112Status = (typeof ERSS_112_STATUSES)[number];
 
 export const SENSOR_KINDS = ['INMP441', 'MAX30102', 'MPU6050', 'GPS', 'ESP32_S3'] as const;
 export type SensorKind = (typeof SENSOR_KINDS)[number];
@@ -109,6 +128,8 @@ export interface IncidentRecord {
   serverIncidentId?: string;
   tenantId: string;
   citizenId: string;
+  stateCode?: string;
+  districtCode?: string;
   title: string;
   summary: string;
   severity: IncidentSeverity;
@@ -117,6 +138,8 @@ export interface IncidentRecord {
   lifecycleState: IncidentLifecycleState;
   deliveryState: DeliveryState;
   deliveryReceipt?: DeliveryReceipt;
+  erss112Status?: Erss112Status;
+  erss112ReferenceId?: string;
   location?: GeoLocation;
   sensorSnapshotSummary?: string;
   /** Consumer sensor cues are advisory only and never medical diagnoses */

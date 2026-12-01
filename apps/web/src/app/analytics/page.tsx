@@ -8,6 +8,9 @@ import { useAppContext } from '@/components/ThemeAndSessionContext';
 interface AnalyticsResponse {
   privacyNotice: string;
   kAnonymityThreshold: number;
+  jurisdictionScope?: string;
+  stateCode?: string | null;
+  districtCode?: string | null;
   totals: {
     total_incidents: number;
     resolved_count: number;
@@ -16,6 +19,7 @@ interface AnalyticsResponse {
   bySeverity: Array<{ severity: string; count: number | null; suppressed: boolean }>;
   bySource: Array<{ source: string; count: number | null; suppressed: boolean }>;
   byProvenance: Array<{ provenance: string; count: number }>;
+  byState?: Array<{ state_code: string | null; count: number }>;
 }
 
 export default function AnalyticsPortalPage() {
@@ -74,9 +78,17 @@ export default function AnalyticsPortalPage() {
 
       {data && (
         <>
-          <div className="flex items-center gap-2 rounded-xl border border-jm-brand/30 bg-jm-brand/10 px-4 py-3 text-xs">
-            <Lock className="h-4 w-4 shrink-0 text-jm-brand" />
-            <span>{data.privacyNotice}</span>
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-jm-brand/30 bg-jm-brand/10 px-4 py-3 text-xs">
+            <div className="flex items-center gap-2">
+              <Lock className="h-4 w-4 shrink-0 text-jm-brand" />
+              <span>{data.privacyNotice}</span>
+            </div>
+            {data.jurisdictionScope && (
+              <span className="font-mono font-bold text-jm-brand">
+                Scope: {data.jurisdictionScope}
+                {data.stateCode ? ` (${data.stateCode})` : ''}
+              </span>
+            )}
           </div>
 
           <div className="grid gap-4 sm:grid-cols-3">
@@ -137,6 +149,26 @@ export default function AnalyticsPortalPage() {
               </div>
             </div>
           </div>
+
+          {data.byState && data.byState.length > 0 && (
+            <div className="rounded-2xl border border-jm-border bg-jm-surface p-5">
+              <div className="mb-3 flex items-center gap-2 text-sm font-bold">
+                <BarChart3 className="h-4 w-4 text-jm-brand" />
+                Incidents by State / UT (Scoped)
+              </div>
+              <div className="grid gap-2 sm:grid-cols-3 md:grid-cols-4">
+                {data.byState.map((row) => (
+                  <div
+                    key={row.state_code ?? 'UNSPECIFIED'}
+                    className="flex items-center justify-between rounded-lg border border-jm-border bg-jm-elevated px-3 py-2 text-xs"
+                  >
+                    <span className="font-mono font-semibold">{row.state_code ?? 'UNSPECIFIED'}</span>
+                    <span className="font-mono font-bold">{row.count}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </>
       )}
     </div>

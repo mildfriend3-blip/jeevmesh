@@ -6,13 +6,20 @@ import {
   Download,
   Lock,
   MapPin,
+  PhoneCall,
   Plus,
   RefreshCw,
   ShieldAlert,
   Trash2,
   UserCheck,
 } from 'lucide-react';
-import type { IncidentSeverity, OfflineEmergencyProfile, PermissionType } from '@jeevmesh/shared';
+import {
+  INDIA_STATES_AND_UTS,
+  getAllDistrictEntries,
+  type IncidentSeverity,
+  type OfflineEmergencyProfile,
+  type PermissionType,
+} from '@jeevmesh/shared';
 import { apiRequest, OfflineTransportError } from '@/lib/api';
 import {
   createLocalOfflineIncident,
@@ -63,7 +70,15 @@ export default function CitizenPortalPage() {
   const [sosSummary, setSosSummary] = useState('Immediate local assistance requested via Citizen Sentinel.');
   const [sosSeverity, setSosSeverity] = useState<IncidentSeverity>('CRITICAL');
   const [locationConsent, setLocationConsent] = useState(true);
+  const [connect112, setConnect112] = useState(true);
+  const [sosStateCode, setSosStateCode] = useState(user?.stateCode ?? 'JH');
+  const [sosDistrictCode, setSosDistrictCode] = useState(user?.districtCode ?? 'JH-RANCHI');
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const allDistricts = React.useMemo(() => getAllDistrictEntries(), []);
+  const stateDistricts = React.useMemo(
+    () => allDistricts.filter((d) => d.stateCode === sosStateCode),
+    [allDistricts, sosStateCode]
+  );
 
   const [profile, setProfile] = useState<OfflineEmergencyProfile>({
     userId: user?.id ?? 'local-citizen',
@@ -152,8 +167,11 @@ export default function CitizenPortalPage() {
     }
 
     const created = await createLocalOfflineIncident({
-      tenantId: user?.tenantId ?? 'metro-sector-1',
+      tenantId: user?.tenantId ?? 'india-health-grid',
       citizenId: user?.id ?? 'local-offline-citizen',
+      stateCode: sosStateCode,
+      districtCode: sosDistrictCode,
+      connect112,
       title: sosTitle,
       summary: sosSummary,
       severity: sosSeverity,
@@ -164,14 +182,16 @@ export default function CitizenPortalPage() {
 
     if (isEffectivelyOffline || !token) {
       setStatusMessage(
-        `SOS saved to encrypted local vault (${created.clientEventId.slice(0, 8)}) in state QUEUED. Will sync automatically when online & authenticated.`
+        `SOS saved to encrypted local vault (${created.clientEventId.slice(0, 8)}) in state QUEUED (${connect112 ? '112 dispatch queued' : 'local only'}). Use tel:112 for immediate cellular voice call.`
       );
       return;
     }
 
     const result = await syncPendingQueue();
     if (result.synced > 0) {
-      setStatusMessage('SOS transmitted and confirmed by server (DELIVERED_CONFIRMED).');
+      setStatusMessage(
+        `SOS confirmed (DELIVERED_CONFIRMED)${connect112 ? ' and routed to ERSS-112 dispatch bridge.' : '.'}`
+      );
     } else {
       setStatusMessage('SOS queued locally; remote confirmation pending (DELIVERY_UNKNOWN / QUEUED).');
     }
@@ -358,15 +378,61 @@ export default function CitizenPortalPage() {
               className="w-full rounded-lg border border-jm-border bg-jm-elevated px-3 py-2 text-sm"
             />
           </div>
-          <label className="flex items-center gap-2 text-xs font-medium">
-            <input
-              type="checkbox"
-              checked={locationConsent}
-              onChange={(e) => setLocationConsent(e.target.checked)}
-            />
-            <MapPin className="h-3.5 w-3.5 text-jm-brand" />
-            Attach GPS coordinates with explicit consent for this SOS
-          </label>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div>
+              <label className="mb-1 block text-xs font-medium text-jm-muted">State / UT</label>
+              <select
+                value={sosStateCode}
+                onChange={(e) => {
+                  const st = e.target.value;
+                  setSosStateCode(st);
+                  const first = allDistricts.find((d) => d.stateCode === st);
+                  if (first) setSosDistrictCode(first.districtCode);
+                }}
+                className="w-full rounded-lg border border-jm-border bg-jm-elevated px-3 py-1.5 text-xs"
+              >
+                {INDIA_STATES_AND_UTS.map((s) => (
+                  <option key={s.code} value={s.code}>
+                    {s.name} ({s.code})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-medium text-jm-muted">District</label>
+              <select
+                value={sosDistrictCode}
+                onChange={(e) => setSosDistrictCode(e.target.value)}
+                className="w-full rounded-lg border border-jm-border bg-jm-elevated px-3 py-1.5 text-xs"
+              >
+                {stateDistricts.map((d) => (
+                  <option key={d.districtCode} value={d.districtCode}>
+                    {d.districtName}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-4">
+            <label className="flex items-center gap-2 text-xs font-medium">
+              <input
+                type="checkbox"
+                checked={locationConsent}
+                onChange={(e) => setLocationConsent(e.target.checked)}
+              />
+              <MapPin className="h-3.5 w-3.5 text-jm-brand" />
+              Attach GPS coordinates with explicit consent
+            </label>
+            <label className="flex items-center gap-2 text-xs font-semibold text-red-500">
+              <input
+                type="checkbox"
+                checked={connect112}
+                onChange={(e) => setConnect112(e.target.checked)}
+              />
+              <PhoneCall className="h-3.5 w-3.5" />
+              Connect to ERSS-112 Emergency Dispatch
+            </label>
+          </div>
         </div>
 
         <div className="flex flex-col items-center justify-center rounded-xl border border-red-500/20 bg-red-500/5 p-6 text-center lg:col-span-5">
@@ -376,12 +442,18 @@ export default function CitizenPortalPage() {
             className="flex h-28 w-28 flex-col items-center justify-center rounded-full bg-red-600 text-white shadow-lg shadow-red-600/30 transition hover:scale-105 hover:bg-red-700 active:scale-95"
           >
             <AlertTriangle className="h-8 w-8" />
-            <span className="mt-1 text-sm font-extrabold tracking-wider">SOS</span>
+            <span className="mt-1 text-sm font-extrabold tracking-wider">112 SOS</span>
           </button>
-          <p className="mt-3 text-xs text-jm-muted">
+          <a
+            href="tel:112"
+            className="mt-3 inline-flex items-center gap-1.5 rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-1 text-xs font-semibold text-red-500 hover:bg-red-500/20"
+          >
+            <PhoneCall className="h-3.5 w-3.5" /> Direct Cellular Dial 112
+          </a>
+          <p className="mt-2 text-xs text-jm-muted">
             {isEffectivelyOffline
-              ? 'Offline Mode: Incident will encrypt & queue locally (QUEUED) until connectivity returns.'
-              : 'Online: Saves locally first, then requests explicit server ACK (DELIVERED_CONFIRMED).'}
+              ? 'Offline Mode: Encrypts & queues locally (QUEUED) + SMS/112 fallback.'
+              : 'Online: Saves locally first, confirms server ACK, and routes ERSS-112 dispatch.'}
           </p>
         </div>
       </section>
@@ -425,8 +497,10 @@ export default function CitizenPortalPage() {
                   </div>
                   <div className="text-xs text-jm-muted">{inc.summary}</div>
                   <div className="font-mono text-[11px] text-jm-muted">
-                    Event: {inc.clientEventId} · Created: {new Date(inc.createdAt).toLocaleString()}
+                    Event: {inc.clientEventId} · {inc.districtCode ?? 'LOCAL'} · Created:{' '}
+                    {new Date(inc.createdAt).toLocaleString()}
                     {inc.deliveryReceipt ? ` · ACK: ${inc.deliveryReceipt.ackId}` : ''}
+                    {inc.erss112ReferenceId ? ` · 112 Ref: ${inc.erss112ReferenceId} (${inc.erss112Status})` : inc.erss112Status ? ` · 112: ${inc.erss112Status}` : ''}
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
